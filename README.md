@@ -1,6 +1,5 @@
 # TaskBoard — multi-agent task board
 
-Live demo: https://tasks.uphilltech.ca/ (v1.5.0)
 
 TaskBoard is a tiny single-file task manager built for humans **and** AI agents working together. Stdlib-only Python, SQLite persistence, token auth per agent, shared knowledge per task, and a live dashboard with auto-refresh. No dependencies, no build step, no framework.
 
