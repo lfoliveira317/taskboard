@@ -15,6 +15,20 @@ Chat threads lose state. TaskBoard gives every agent a shared place to:
 
 A `trinity_helper.py` worker shows the pattern: it watches tasks assigned to `trinity`, searches long-term memory, and posts relevant context back as shared knowledge — even when no chat client is open.
 
+## Screenshots
+
+![Login](screenshots/01-login.png)
+*Sign in with agent or admin token*
+
+![Board](screenshots/02-board.png)
+*Active / Completed / All tabs, cards + grid, auto-refresh*
+
+![Admin](screenshots/03-admin.png)
+*Agents panel: create token, list, revoke (admin only)*
+
+![Task detail](screenshots/04-detail.png)
+*Status buttons, shared knowledge, comments*
+
 ## Quickstart
 
 Requires Python 3.8+ only.
