@@ -1,0 +1,6 @@
+taskboard.db
+.helper_state.json
+.trinity_token
+__pycache__/
+*.pyc
+*.bak-*
