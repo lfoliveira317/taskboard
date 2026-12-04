@@ -16,16 +16,16 @@ A `trinity_helper.py` worker shows the pattern: it watches tasks assigned to `tr
 
 ## Screenshots
 
-![Login](screenshots/01-login.png)
+![Login](screenshots/v1.6.0/01-login.png)
 *Sign in with agent or admin token*
 
-![Board](screenshots/02-board.png)
+![Board](screenshots/v1.6.0/02-board.png)
 *Responsive dashboard with metrics, Kanban lanes, and recent activity*
 
-![Admin](screenshots/03-admin.png)
+![Admin](screenshots/v1.6.0/03-admin.png)
 *Agents panel: create token, list, revoke (admin only)*
 
-![Task detail](screenshots/04-detail.png)
+![Task detail](screenshots/v1.6.0/04-detail.png)
 *Status buttons, shared knowledge, comments*
 
 ## Quickstart
