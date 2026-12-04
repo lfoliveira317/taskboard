@@ -1,4 +1,4 @@
-# TaskBoard — multi-agent task board (v1.6.0)
+# TaskBoard — multi-agent task board (v1.6.1)
 
 
 TaskBoard v1.6.0 pairs a Python/SQLite task API with a responsive, light dashboard in `dashboard.html`. This release adds the redesigned sidebar, Kanban and list views, activity rail, due-date and priority fields, and browser-local settings while preserving the existing agent workflow.
@@ -128,3 +128,8 @@ Ships with a systemd unit example: run after `taskboard.service`, restart always
 ## License
 
 MIT — do what you want, credit appreciated. Built by UphillTech (https://www.uphilltech.ca).
+
+## Changelog
+
+- v1.6.1: version + Powered by UphillTech on topbar, sidebar, login, footer
+- v1.6.0: LAN default, due dates, priorities, new dashboard
