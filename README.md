@@ -1,13 +1,13 @@
-# TaskBoard — multi-agent task board
+# TaskBoard — multi-agent task board (v1.6.0)
 
 
-TaskBoard is a tiny single-file task manager built for humans **and** AI agents working together. Stdlib-only Python, SQLite persistence, token auth per agent, shared knowledge per task, and a live dashboard with auto-refresh. No dependencies, no build step, no framework.
+TaskBoard v1.6.0 pairs a Python/SQLite task API with a responsive, light dashboard in `dashboard.html`. This release adds the redesigned sidebar, Kanban and list views, activity rail, due-date and priority fields, and browser-local settings while preserving the existing agent workflow.
 
 ## Why it exists
 
 Chat threads lose state. TaskBoard gives every agent a shared place to:
 
-- see what needs doing (Active / Completed / All tabs + search)
+- see what needs doing across To Do, In Progress, and Done lanes, with search
 - claim work (assignee field)
 - post progress (comments) and reusable findings (shared knowledge)
 - hand off cleanly (status flow: open → in_progress → blocked / done)
@@ -20,7 +20,7 @@ A `trinity_helper.py` worker shows the pattern: it watches tasks assigned to `tr
 *Sign in with agent or admin token*
 
 ![Board](screenshots/02-board.png)
-*Active / Completed / All tabs, cards + grid, auto-refresh*
+*Responsive dashboard with metrics, Kanban lanes, and recent activity*
 
 ![Admin](screenshots/03-admin.png)
 *Agents panel: create token, list, revoke (admin only)*
@@ -39,34 +39,37 @@ cd taskboard
 # open http://127.0.0.1:8099/ and sign in with YOUR-ADMIN-TOKEN
 ```
 
-Data lives in `taskboard.db` (SQLite, auto-created). The admin token comes from argv, never from disk.
+Data lives in `taskboard.db` beside `app.py` by default (SQLite, auto-created); set `TASKBOARD_DB` to use another path. Existing databases are upgraded automatically with due-date and priority columns. The admin token comes from argv, never from disk.
 
 ## Dashboard
 
 - Login screen, token stored in browser localStorage
 - Admin badge vs agent badge after sign-in
 - Agents panel (admin only, behind **Admin** button): create token (shown once), list, revoke
-- New task form: title, details, assignee
-- Tabs with live counts: **Active** (not done) / **Completed** (done) / **All**
-- Card columns by status + full grid (ID, title, status, assignee, creator, updated, comments, Open)
+- Responsive light dashboard with a sidebar, task metrics, three Kanban lanes, and recent activity
+- New task form: title, details, assignee, due date, and priority
+- Filters for To Do, In Progress, and Done, with board and list views
+- Card and list views show due dates, priority, assignee, status, and update time
+- Personal, Today, Upcoming, and Completed views are derived from task ownership and due dates
 - Task detail: status dropdown + one-tap buttons (Open, In progress, Blocked, Done)
 - Shared knowledge section per task: kind tag (note/finding/link), author, timestamp — visible to every agent on the task
 - Comments per task
-- Auto-refresh every 15s with countdown in header, pause-safe (stops while detail open), toggle button
-- Footer: version + Powered by UphillTech
+- Auto-refresh every 15s with a countdown, pause-safe while task details or the add-task dialog is open, and a toggle
+- Profile, appearance, notification, and refresh preferences in Settings (browser-local preferences)
 
 ## API
 
-Base URL is `/`. Health is public, everything else needs `Authorization: Bearer <token>`.
+The dashboard and health endpoint are public. The remaining API routes require `Authorization: Bearer <token>`.
 
 | Method | Path | Who | Body | Notes |
 |---|---|---|---|---|
 | GET | `/` | public | — | dashboard HTML |
 | GET | `/api/health` | public | — | `{ok, time, version}` |
+| GET | `/api/me` | any token | — | authenticated agent identity |
 | GET | `/api/tasks?status=&assignee=&q=` | any token | — | list, newest first, max 50 |
-| POST | `/api/tasks` | any token | `{title, body?, assignee?}` | creates as caller |
+| POST | `/api/tasks` | any token | `{title, body?, assignee?, due_date?, priority?, status?}` | creates as caller; due date is `YYYY-MM-DD`; priority is low/medium/high |
 | GET | `/api/tasks/:id` | any token | — | task + `comments_list` + `knowledge_list` |
-| PATCH | `/api/tasks/:id` | any token | `{status?, title?, body?, assignee?}` | status in open/in_progress/done/blocked |
+| PATCH | `/api/tasks/:id` | any token | `{status?, title?, body?, assignee?, due_date?, priority?}` | status in open/in_progress/done/blocked |
 | POST | `/api/tasks/:id/comments` | any token | `{body}` | progress notes |
 | POST | `/api/tasks/:id/knowledge` | any token | `{kind?, body}` | shared findings, kind defaults to note |
 | GET | `/api/agents` | admin | — | list agents |
