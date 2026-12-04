@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
-VERSION = "1.6.2"
+VERSION = "1.6.1"
 ADMIN_AGENTS = {"leo"}  # ponytail: single extra admin; move to DB column if many admins needed
 PAGE_SIZE = 50
 
@@ -97,8 +97,6 @@ def agent_from_header(headers):
     return None
 
 DASHBOARD = (ROOT / "dashboard.html").read_text(encoding="utf-8")
-BIZHTML = (ROOT / "businesses.html").read_text(encoding="utf-8")
-BIZ_DB = str(ROOT / "business_lists" / "businesses.db")
 
 class H(BaseHTTPRequestHandler):
     server_version = f"TaskBoard/{VERSION}"
@@ -145,14 +143,6 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/" or u.path == "/index.html":
             raw = DASHBOARD.replace("__VERSION__", VERSION).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-            return
-        if u.path == "/businesses" or u.path == "/businesses.html":
-            raw = BIZHTML.replace("__VERSION__", VERSION).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
@@ -210,40 +200,6 @@ class H(BaseHTTPRequestHandler):
                 except sqlite3.OperationalError:
                     d["knowledge_list"] = []
                 self._json(d)
-                return
-            if u.path == "/api/businesses":
-                import urllib.parse as up2
-                qq = dict(up2.parse_qsl(u.query))
-                q2 = (qq.get("q") or "").strip()
-                prov = (qq.get("province") or "").strip().upper()
-                smsf = (qq.get("sms") or "").strip()
-                try:
-                    lim = max(1, min(200, int(qq.get("limit", 50))))
-                except ValueError:
-                    lim = 50
-                try:
-                    off = max(0, int(qq.get("offset", 0)))
-                except ValueError:
-                    off = 0
-                bcon = sqlite3.connect(BIZ_DB)
-                bcon.row_factory = sqlite3.Row
-                try:
-                    clauses, args = [], []
-                    if prov in ("MB", "AB", "SK"):
-                        clauses.append("province=?"); args.append(prov)
-                    if smsf in ("0", "1"):
-                        clauses.append("in_sms=?"); args.append(int(smsf))
-                    if q2:
-                        clauses.append("(name LIKE ? OR city LIKE ? OR phone LIKE ? OR email LIKE ? OR category LIKE ?)")
-                        args += ["%" + q2 + "%"] * 5
-                    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-                    total = bcon.execute("SELECT COUNT(*) c FROM businesses" + where, args).fetchone()["c"]
-                    rows = bcon.execute("SELECT id,name,category,city,address,phone,email,province,in_sms,sms_name FROM businesses" + where + " ORDER BY province,name LIMIT ? OFFSET ?", (*args, lim, off)).fetchall()
-                    by = {r["province"]: r["c"] for r in bcon.execute("SELECT province,COUNT(*) c FROM businesses GROUP BY province")}
-                    insms = bcon.execute("SELECT COUNT(*) c FROM businesses WHERE in_sms=1").fetchone()["c"]
-                    self._json({"total": total, "rows": [dict(r) for r in rows], "by_prov": {"MB": by.get("MB",0), "AB": by.get("AB",0), "SK": by.get("SK",0)}, "in_sms": insms})
-                finally:
-                    bcon.close()
                 return
             if u.path == "/api/agents":
                 if not a.get("admin"):
