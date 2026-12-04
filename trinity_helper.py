@@ -44,7 +44,6 @@ def run_once():
     helped = 0
     for t in tasks:
         if t.get("status") == "done": continue
-        if (t.get("assignee") or "").lower() != "trinity": continue
         tid = t["id"]
         detail = req("GET", f"/api/tasks/{tid}")
         kn = detail.get("knowledge_list", [])
