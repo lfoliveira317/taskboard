@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Business Lists v__VERSION__</title>
+<style>
+body{font-family:Inter,system-ui,sans-serif;background:#eef3ff;margin:0;padding:16px;color:#1c2740}
+.wrap{max-width:1100px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 10px 40px #25406d22}
+h1{margin:0 0 4px;font-size:22px} .sub{color:#68748c;font-size:12px;margin-bottom:12px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+input,select{border:1px solid #dfe5ee;border-radius:8px;padding:9px;color:#24304a;background:#fbfcfe}
+button{border:0;border-radius:8px;background:#1462e0;color:#fff;padding:9px 14px;font-weight:650}
+table{border-collapse:collapse;width:100%;font-size:12px} th{text-align:left;font-size:10px;text-transform:uppercase;color:#7a869c;background:#f6f9fd;padding:9px} td{padding:9px;border-top:1px solid #edf0f5}
+.badge{font-size:10px;border-radius:12px;padding:2px 8px;background:#eef4ff;color:#155ed0;border:1px solid #cfe0fb}
+.badge.sms{background:#e7f8ef;color:#14834a;border-color:#bfe9ce}
+footer{margin-top:12px;text-align:center;color:#8b95a7;font-size:11px}
+</style></head><body><div class="wrap">
+<h1>Business Lists <span class="badge">v__VERSION__</span></h1>
+<div class="sub" id="stats">Loading...</div>
+<div class="bar">
+<input id="tok" type="password" placeholder="Paste taskboard token" style="flex:1;min-width:200px">
+<select id="prov"><option value="">All provinces</option><option>MB</option><option>AB</option><option>SK</option></select>
+<select id="sms"><option value="">All + SMS check</option><option value="1">In SMS already</option><option value="0">Not in SMS</option></select>
+<input id="q" placeholder="Search name, city, phone, email" style="flex:2;min-width:200px">
+<button onclick="load(0)">Search</button>
+</div>
+<table><thead><tr><th>Business</th><th>Category / City</th><th>Phone</th><th>Email</th><th>Prov</th><th>SMS</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="bar" style="margin-top:10px"><button onclick="prev()">Prev</button><span id="page" style="font-size:12px"></span><button onclick="next()">Next</button></div>
+<footer>TaskBoard v__VERSION__ &middot; Powered by <a href="https://www.uphilltech.ca" target="_blank">UphillTech</a></footer>
+</div><script>
+let off=0,lim=50,total=0;
+function tok(){return document.getElementById('tok').value.trim()||localStorage.getItem('tb_token')||''}
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function load(o){off=o||0;
+const p=new URLSearchParams({q:document.getElementById('q').value.trim(),province:document.getElementById('prov').value,sms:document.getElementById('sms').value,limit:lim,offset:off});
+const r=await fetch('/api/businesses?'+p,{headers:{Authorization:'Bearer '+tok()}});
+if(r.status===401){document.getElementById('stats').textContent='Invalid token — paste your TaskBoard token.';return}
+const d=await r.json(); total=d.total;
+document.getElementById('stats').textContent=d.total+' matches · MB '+d.by_prov.MB+' · AB '+d.by_prov.AB+' · SK '+d.by_prov.SK+' · already in SMS: '+d.in_sms;
+document.getElementById('rows').innerHTML=d.rows.map(x=>'<tr><td><b>'+esc(x.name)+'</b><br><span style="color:#7a869c">'+esc(x.address)+'</span></td><td>'+esc(x.category)+'<br>'+esc(x.city)+'</td><td>'+esc(x.phone)+'</td><td>'+esc(x.email)+'</td><td>'+esc(x.province)+'</td><td>'+(x.in_sms?'<span class="badge sms">IN SMS</span>':'<span style="color:#99a">—</span>')+'</td></tr>').join('');
+document.getElementById('page').textContent='offset '+off+' / '+total;
+localStorage.setItem('tb_token',tok());}
+function next(){if(off+lim<total)load(off+lim)} function prev(){if(off-lim>=0)load(off-lim)}
+document.getElementById('tok').value=localStorage.getItem('tb_token')||'';
+load(0);
+</script></body></html>
