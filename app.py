@@ -386,5 +386,5 @@ if __name__ == "__main__":
         ADMIN_TOKEN = sys.argv[2]
     init_db()
     # ponytail: single-process threaded server; move to gunicorn+nginx if many concurrent agents
-    host = os.environ.get("TASKBOARD_HOST", "127.0.0.1")
+    host = os.environ.get("TASKBOARD_HOST", "0.0.0.0")  # ponytail: LAN-open for Nod/agents; set TASKBOARD_HOST=127.0.0.1 for loopback-only
     ThreadingHTTPServer((host, port), H).serve_forever()
