@@ -8,9 +8,9 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
-VERSION = "1.6.1"
+VERSION = "1.6.5"
 ADMIN_AGENTS = {"leo"}  # ponytail: single extra admin; move to DB column if many admins needed
-PAGE_SIZE = 50
+PAGE_SIZE = 500
 
 STATUSES = ("open", "in_progress", "done", "blocked")
 
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS comments (
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   author TEXT NOT NULL,
   body TEXT NOT NULL,
+  subtask TEXT DEFAULT '',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_comments_task ON comments(task_id);
@@ -52,7 +53,19 @@ CREATE TABLE IF NOT EXISTS knowledge (
 CREATE INDEX IF NOT EXISTS idx_knowledge_task ON knowledge(task_id);
 """
 
+def ensure_comment_subtask():
+    try:
+        con = sqlite3.connect(DB)
+        cols = [r[1] for r in con.execute("PRAGMA table_info(comments)").fetchall()]
+        if "subtask" not in cols:
+            con.execute("ALTER TABLE comments ADD COLUMN subtask TEXT DEFAULT ''")
+            con.commit()
+        con.close()
+    except Exception:
+        pass
+
 def db():
+    ensure_comment_subtask()
     con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
@@ -188,7 +201,7 @@ class H(BaseHTTPRequestHandler):
                 if not t:
                     self._err(404, "no such task"); return
                 comments = con.execute(
-                    "SELECT id, author, body, created_at FROM comments WHERE task_id=? ORDER BY id",
+                    "SELECT id, author, body, subtask, created_at FROM comments WHERE task_id=? ORDER BY id",
                     (tid,)).fetchall()
                 d = dict(t)
                 d["comments_list"] = [dict(c) for c in comments]
@@ -200,6 +213,10 @@ class H(BaseHTTPRequestHandler):
                 except sqlite3.OperationalError:
                     d["knowledge_list"] = []
                 self._json(d)
+                return
+            if u.path == "/api/agent-names":
+                rows = con.execute("SELECT name FROM agents ORDER BY name").fetchall()
+                self._json([r[0] for r in rows])
                 return
             if u.path == "/api/agents":
                 if not a.get("admin"):
@@ -277,8 +294,9 @@ class H(BaseHTTPRequestHandler):
                 body = (data.get("body") or "").strip()
                 if not body or len(body) > 20000:
                     self._err(400, "body required, max 20000 chars"); return
-                cur = con.execute("INSERT INTO comments(task_id, author, body, created_at) VALUES(?,?,?,?)",
-                                  (tid, a["name"], body, now()))
+                subtask = str(data.get("subtask") or "").strip()[:120]
+                cur = con.execute("INSERT INTO comments(task_id, author, body, subtask, created_at) VALUES(?,?,?,?,?)",
+                                  (tid, a["name"], body, subtask, now()))
                 con.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now(), tid))
                 con.commit()
                 c = con.execute("SELECT * FROM comments WHERE id=?", (cur.lastrowid,)).fetchone()

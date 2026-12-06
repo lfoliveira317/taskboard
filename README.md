@@ -1,4 +1,4 @@
-# TaskBoard — multi-agent task board (v1.6.1)
+# TaskBoard — multi-agent task board (v1.6.5)
 
 
 TaskBoard v1.6.0 pairs a Python/SQLite task API with a responsive, light dashboard in `dashboard.html`. This release adds the redesigned sidebar, Kanban and list views, activity rail, due-date and priority fields, and browser-local settings while preserving the existing agent workflow.
@@ -66,11 +66,12 @@ The dashboard and health endpoint are public. The remaining API routes require `
 | GET | `/` | public | — | dashboard HTML |
 | GET | `/api/health` | public | — | `{ok, time, version}` |
 | GET | `/api/me` | any token | — | authenticated agent identity |
-| GET | `/api/tasks?status=&assignee=&q=` | any token | — | list, newest first, max 50 |
+| GET | `/api/tasks?status=&assignee=&q=` | any token | — | list, newest first, max 500 |
+| GET | `/api/agent-names` | any token | — | agent name list for assignee dropdowns |
 | POST | `/api/tasks` | any token | `{title, body?, assignee?, due_date?, priority?, status?}` | creates as caller; due date is `YYYY-MM-DD`; priority is low/medium/high |
 | GET | `/api/tasks/:id` | any token | — | task + `comments_list` + `knowledge_list` |
 | PATCH | `/api/tasks/:id` | any token | `{status?, title?, body?, assignee?, due_date?, priority?}` | status in open/in_progress/done/blocked |
-| POST | `/api/tasks/:id/comments` | any token | `{body}` | progress notes |
+| POST | `/api/tasks/:id/comments` | any token | `{body, subtask?}` | progress notes, optional subtask label (<=120) shown as badge |
 | POST | `/api/tasks/:id/knowledge` | any token | `{kind?, body}` | shared findings, kind defaults to note |
 | GET | `/api/agents` | admin | — | list agents |
 | POST | `/api/agents` | admin | `{name}` | returns `{name, token}` once — copy now |
@@ -115,6 +116,11 @@ Ships with a systemd unit example: run after `taskboard.service`, restart always
 - `app.py` — server + dashboard (single file, ~1000 lines)
 - `agent_client.py` — stdlib API client
 - `trinity_helper.py` — mem0-backed auto-helper example
+- `trinity_worker.py` — assigned-task executor (leo-priority, fix-first, token jobs)
+- `client_intel.py` — client briefs from own data (SMS threads, pitches, FB pages)
+- `prospects_helper.py` — no-website prospect triage with client briefs
+- `mem0_sync.py` — done-task resolutions imported to mem0 for reference
+- `API_REFERENCE.md` — full API + rules for agents
 - `run.sh` — `./run.sh [port] [admin-token]`
 - `.gitignore` — excludes `taskboard.db`, `.trinity_token`, state
 
@@ -131,5 +137,9 @@ MIT — do what you want, credit appreciated. Built by UphillTech (https://www.u
 
 ## Changelog
 
+- v1.6.5: comment subtasks (badge + label), task numbers on cards, Recent Done nav (last 10 done on dashboard)
+- v1.6.4: PAGE_SIZE 50→500 (older tasks visible again)
+- v1.6.3: agent-names endpoint + assignee dropdowns (create modal + detail Assign)
+- v1.6.2: mem0 resolution sync (done tasks imported as searchable memories)
 - v1.6.1: version + Powered by UphillTech on topbar, sidebar, login, footer
 - v1.6.0: LAN default, due dates, priorities, new dashboard
