@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
-VERSION = "1.6.5"
+VERSION = "1.6.9"
 ADMIN_AGENTS = {"leo"}  # ponytail: single extra admin; move to DB column if many admins needed
 PAGE_SIZE = 500
 
@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS comments (
   author TEXT NOT NULL,
   body TEXT NOT NULL,
   subtask TEXT DEFAULT '',
+  cstatus TEXT DEFAULT '',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_comments_task ON comments(task_id);
@@ -59,7 +60,9 @@ def ensure_comment_subtask():
         cols = [r[1] for r in con.execute("PRAGMA table_info(comments)").fetchall()]
         if "subtask" not in cols:
             con.execute("ALTER TABLE comments ADD COLUMN subtask TEXT DEFAULT ''")
-            con.commit()
+        if "cstatus" not in cols:
+            con.execute("ALTER TABLE comments ADD COLUMN cstatus TEXT DEFAULT ''")
+        con.commit()
         con.close()
     except Exception:
         pass
@@ -176,7 +179,13 @@ class H(BaseHTTPRequestHandler):
         con = db()
         try:
             if u.path == "/api/tasks":
-                sql = "SELECT t.*, (SELECT COUNT(*) FROM comments c WHERE c.task_id=t.id) AS comments FROM tasks t"
+                sql = ("SELECT t.*, (SELECT COUNT(*) FROM comments c WHERE c.task_id=t.id) AS comments,"
+                 " (SELECT author FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_author,"
+                 " (SELECT body FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_body,"
+                 " (SELECT subtask FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_subtask,"
+                 " (SELECT cstatus FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_cstatus,"
+                 " (SELECT created_at FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_at"
+                 " FROM tasks t")
                 clauses, args = [], []
                 if q.get("status") in STATUSES:
                     clauses.append("t.status=?"); args.append(q["status"])
@@ -201,7 +210,7 @@ class H(BaseHTTPRequestHandler):
                 if not t:
                     self._err(404, "no such task"); return
                 comments = con.execute(
-                    "SELECT id, author, body, subtask, created_at FROM comments WHERE task_id=? ORDER BY id",
+                    "SELECT id, author, body, subtask, cstatus, created_at FROM comments WHERE task_id=? ORDER BY id",
                     (tid,)).fetchall()
                 d = dict(t)
                 d["comments_list"] = [dict(c) for c in comments]
@@ -295,8 +304,11 @@ class H(BaseHTTPRequestHandler):
                 if not body or len(body) > 20000:
                     self._err(400, "body required, max 20000 chars"); return
                 subtask = str(data.get("subtask") or "").strip()[:120]
-                cur = con.execute("INSERT INTO comments(task_id, author, body, subtask, created_at) VALUES(?,?,?,?,?)",
-                                  (tid, a["name"], body, subtask, now()))
+                cstatus = str(data.get("cstatus") or data.get("status") or "").strip().lower()[:16]
+                if cstatus not in ("", "todo", "doing", "done"):
+                    self._err(400, "cstatus must be todo/doing/done"); return
+                cur = con.execute("INSERT INTO comments(task_id, author, body, subtask, cstatus, created_at) VALUES(?,?,?,?,?,?)",
+                                  (tid, a["name"], body, subtask, cstatus, now()))
                 con.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now(), tid))
                 con.commit()
                 c = con.execute("SELECT * FROM comments WHERE id=?", (cur.lastrowid,)).fetchone()

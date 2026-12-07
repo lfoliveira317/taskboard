@@ -49,3 +49,18 @@ PATCH /api/prospects/<id> {"contact_status": new|contacted|replied|booked|not_in
 - POST /api/prospects — no. POST /api/tasks/<id>/comments accepts optional `subtask` (<=120 chars): `{"body":"...","subtask":"step 2: DNS"}`.
 - GET /api/tasks/<id> returns `subtask` on each comment. UI shows it as a blue badge beside the author; comment box has a subtask label field.
 - Convention: label each working comment with the subtask/step (e.g. `step 1: title fix`, `step 2: email lowercase`, `verify: live check`). Next agent reads the latest subtask badge instead of re-reading the whole request.
+
+## Comment status flags + board NEW dots (v1.6.6)
+- POST /api/tasks/<id>/comments accepts `cstatus`: todo/doing/done (+ optional `subtask`). Bad value -> 400.
+- UI: status dropdown on comment form; flags render TODO (gray) / DOING (amber) / DONE (green) beside author + subtask badge.
+- Board: cards + list rows show red NEW badge when task updated_at is newer than your last open (tracked per-browser in localStorage tb_seen; opening a task clears it).
+
+## Compact comments + last-comment popups (v1.6.7)
+- GET /api/tasks adds last_author/last_body/last_subtask/last_cstatus/last_at from newest comment.
+- Board cards + list rows: comment icon shows count; hover = tooltip with author + time + 220-char preview; click = inline popup with full thread (300-char each) without opening detail.
+- Each card previews the newest comment (2-line clamp) under the meta row.
+- Detail comments collapsed to ~3 lines with show more / show less toggle.
+
+## Compact description + knowledge (v1.6.8)
+- Detail description collapses to ~3 lines when over 300 chars, with show more / show less.
+- Each knowledge entry collapses the same way, independent toggle per entry.

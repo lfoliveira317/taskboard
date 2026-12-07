@@ -137,6 +137,7 @@ MIT — do what you want, credit appreciated. Built by UphillTech (https://www.u
 
 ## Changelog
 
+- v1.6.9: priority editing — click badge on cards/list to cycle low->medium->high, Low/Med/High buttons in task detail
 - v1.6.5: comment subtasks (badge + label), task numbers on cards, Recent Done nav (last 10 done on dashboard)
 - v1.6.4: PAGE_SIZE 50→500 (older tasks visible again)
 - v1.6.3: agent-names endpoint + assignee dropdowns (create modal + detail Assign)
