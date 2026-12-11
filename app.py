@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
-VERSION = "1.6.9"
+VERSION = "1.7.1"
 ADMIN_AGENTS = {"leo"}  # ponytail: single extra admin; move to DB column if many admins needed
 PAGE_SIZE = 500
 
@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS agents (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT UNIQUE NOT NULL,
   token_hash TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  avatar TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -52,6 +53,17 @@ CREATE TABLE IF NOT EXISTS knowledge (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_task ON knowledge(task_id);
+CREATE TABLE IF NOT EXISTS task_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  linked_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  relation TEXT NOT NULL DEFAULT 'relates',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE(task_id, linked_id)
+);
+CREATE INDEX IF NOT EXISTS idx_links_task ON task_links(task_id);
+CREATE INDEX IF NOT EXISTS idx_links_linked ON task_links(linked_id);
 """
 
 def ensure_comment_subtask():
@@ -67,8 +79,42 @@ def ensure_comment_subtask():
     except Exception:
         pass
 
+def ensure_task_links():
+    try:
+        con = sqlite3.connect(DB)
+        con.executescript("""
+CREATE TABLE IF NOT EXISTS task_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  linked_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  relation TEXT NOT NULL DEFAULT 'relates',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE(task_id, linked_id)
+);
+CREATE INDEX IF NOT EXISTS idx_links_task ON task_links(task_id);
+CREATE INDEX IF NOT EXISTS idx_links_linked ON task_links(linked_id);
+""")
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+def ensure_agents_avatar():
+    try:
+        con = sqlite3.connect(DB)
+        cols = [r[1] for r in con.execute("PRAGMA table_info(agents)").fetchall()]
+        if "avatar" not in cols:
+            con.execute("ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
 def db():
     ensure_comment_subtask()
+    ensure_task_links()
+    ensure_agents_avatar()
     con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
@@ -184,7 +230,8 @@ class H(BaseHTTPRequestHandler):
                  " (SELECT body FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_body,"
                  " (SELECT subtask FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_subtask,"
                  " (SELECT cstatus FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_cstatus,"
-                 " (SELECT created_at FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_at"
+                 " (SELECT created_at FROM comments c WHERE c.task_id=t.id ORDER BY id DESC LIMIT 1) AS last_at, "
+                 " (SELECT COUNT(*) FROM task_links l WHERE l.task_id=t.id) AS links"
                  " FROM tasks t")
                 clauses, args = [], []
                 if q.get("status") in STATUSES:
@@ -196,7 +243,10 @@ class H(BaseHTTPRequestHandler):
                     args += ["%" + q["q"] + "%"] * 2
                 if clauses:
                     sql += " WHERE " + " AND ".join(clauses)
-                sql += " ORDER BY t.updated_at DESC LIMIT ?"
+                if q.get("sort") == "updated":
+                    sql += " ORDER BY t.updated_at DESC LIMIT ?"
+                else:
+                    sql += " ORDER BY CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, t.updated_at DESC LIMIT ?"
                 args.append(PAGE_SIZE)
                 rows = con.execute(sql, args).fetchall()
                 self._json([dict(r) for r in rows])
@@ -221,16 +271,38 @@ class H(BaseHTTPRequestHandler):
                     d["knowledge_list"] = [dict(k) for k in kn]
                 except sqlite3.OperationalError:
                     d["knowledge_list"] = []
+                try:
+                    lk = con.execute(
+                        "SELECT l.id, l.linked_id, l.relation, l.created_by, l.created_at, t2.title AS linked_title, t2.status AS linked_status, t2.priority AS linked_priority FROM task_links l JOIN tasks t2 ON t2.id=l.linked_id WHERE l.task_id=? ORDER BY l.id",
+                        (tid,)).fetchall()
+                    d["links_list"] = [dict(r) for r in lk]
+                except sqlite3.OperationalError:
+                    d["links_list"] = []
+                try:
+                    rv = con.execute(
+                        "SELECT l.id, l.task_id, l.relation, t2.title AS title, t2.status AS status FROM task_links l JOIN tasks t2 ON t2.id=l.task_id WHERE l.linked_id=? ORDER BY l.id",
+                        (tid,)).fetchall()
+                    d["linked_by"] = [dict(r) for r in rv]
+                except sqlite3.OperationalError:
+                    d["linked_by"] = []
                 self._json(d)
                 return
             if u.path == "/api/agent-names":
                 rows = con.execute("SELECT name FROM agents ORDER BY name").fetchall()
                 self._json([r[0] for r in rows])
                 return
+            if u.path == "/api/agent-avatars":
+                try:
+                    rows = con.execute("SELECT name, avatar FROM agents ORDER BY name").fetchall()
+                except sqlite3.OperationalError:
+                    rows = con.execute("SELECT name FROM agents ORDER BY name").fetchall()
+                    rows = [(r[0], "") for r in rows]
+                self._json({r[0]: (r[1] or "") for r in rows})
+                return
             if u.path == "/api/agents":
                 if not a.get("admin"):
                     self._err(403, "admin only"); return
-                rows = con.execute("SELECT name, created_at FROM agents ORDER BY name").fetchall()
+                rows = con.execute("SELECT name, created_at, avatar FROM agents ORDER BY name").fetchall()
                 self._json([dict(r) for r in rows])
                 return
             self._err(404, "not found")
@@ -334,6 +406,62 @@ class H(BaseHTTPRequestHandler):
                 k = con.execute("SELECT * FROM knowledge WHERE id=?", (cur.lastrowid,)).fetchone()
                 self._json(dict(k), 201)
                 return
+            if u.path.startswith("/api/tasks/") and u.path.endswith("/links"):
+                try:
+                    tid = int(u.path.split("/")[3])
+                except (ValueError, IndexError):
+                    self._err(404, "no such task"); return
+                if not con.execute("SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone():
+                    self._err(404, "no such task"); return
+                try:
+                    other = int(data.get("task_id") or data.get("linked_id") or 0)
+                except (ValueError, TypeError):
+                    other = 0
+                if not other or other == tid:
+                    self._err(400, "task_id required (different task)"); return
+                if not con.execute("SELECT 1 FROM tasks WHERE id=?", (other,)).fetchone():
+                    self._err(404, "no such linked task"); return
+                relation = str(data.get("relation") or "relates").strip().lower()[:16]
+                if relation not in ("relates", "blocks", "blocked_by", "parent", "child"):
+                    self._err(400, "relation must be relates/blocks/blocked_by/parent/child"); return
+                try:
+                    cur = con.execute("INSERT INTO task_links(task_id, linked_id, relation, created_by, created_at) VALUES(?,?,?,?,?)",
+                                      (tid, other, relation, a["name"], now()))
+                    con.execute("UPDATE tasks SET updated_at=? WHERE id IN (?,?)", (now(), tid, other))
+                    con.commit()
+                except sqlite3.IntegrityError:
+                    self._err(409, "already linked"); return
+                r = con.execute("SELECT l.id, l.linked_id, l.relation, t2.title AS linked_title, t2.status AS linked_status FROM task_links l JOIN tasks t2 ON t2.id=l.linked_id WHERE l.task_id=? AND l.linked_id=?", (tid, other)).fetchone()
+                self._json(dict(r), 201)
+                return
+            if u.path.startswith("/api/agents/") and u.path.endswith("/avatar"):
+                try:
+                    aname = u.path.split("/")[3]
+                except IndexError:
+                    self._err(404, "no such agent"); return
+                if a["name"] != aname and not a.get("admin"):
+                    self._err(403, "can only update own avatar"); return
+                av = str(data.get("avatar") or "")
+                if len(av) > 200000:
+                    self._err(400, "avatar too large (max 200k chars)"); return
+                if av and not (av.startswith("data:image/") or len(av) <= 16):
+                    self._err(400, "avatar must be emoji (<=16 chars) or data:image/... URL"); return
+                try:
+                    cur = con.execute("UPDATE agents SET avatar=? WHERE name=?", (av, aname))
+                    con.commit()
+                except sqlite3.OperationalError:
+                    self._err(400, "avatar column missing, restart server"); return
+                if cur.rowcount == 0:
+                    if a.get("admin") and aname == "admin":
+                        try:
+                            con.execute("INSERT INTO agents(name, token_hash, created_at, avatar) VALUES(?,?,?,?)", (aname, "", now(), av))
+                            con.commit()
+                        except sqlite3.IntegrityError:
+                            pass
+                    else:
+                        self._err(404, "no such agent"); return
+                self._json({"name": aname, "avatar": av})
+                return
             self._err(404, "not found")
         finally:
             con.close()
@@ -404,6 +532,27 @@ class H(BaseHTTPRequestHandler):
                 if cur.rowcount == 0:
                     self._err(404, "no such agent"); return
                 self._json({"deleted": name})
+            finally:
+                con.close()
+            return
+        if "/links/" in u.path and u.path.startswith("/api/tasks/"):
+            a = self._auth()
+            if a is None:
+                return
+            try:
+                parts = u.path.split("/")
+                tid = int(parts[3]); lid = int(parts[5])
+            except (ValueError, IndexError):
+                self._err(404, "no such link"); return
+            con = db()
+            try:
+                cur = con.execute("DELETE FROM task_links WHERE id=? AND task_id=?", (lid, tid))
+                con.commit()
+                if cur.rowcount == 0:
+                    self._err(404, "no such link"); return
+                con.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now(), tid))
+                con.commit()
+                self._json({"deleted": lid})
             finally:
                 con.close()
             return
