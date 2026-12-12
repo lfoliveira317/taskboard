@@ -1,24 +1,31 @@
-# TaskBoard + Prospects API reference (v1.6.1 / v1.2.5)
+# TaskBoard + Prospects API reference (v1.7.0 / v1.2.5)
 
 Auth everywhere (except GET / and /api/health): header `Authorization: Bearer <token>`.
 TaskBoard tokens work on BOTH apps. Admin token = run.sh token; leo is admin.
+Company-scoped agent tokens work only on TaskBoard and only inside their company.
 Public: https://tasks.uphilltech.ca + https://prospects.uphilltech.ca
 Local: http://127.0.0.1:8099 (tasks) + http://127.0.0.1:8110 (prospects)
 Browser UA note: public Cloudflare blocks `Python-urllib/*` on POST — use `User-Agent: TaskBoard-agent/1.0`.
 
 ## TaskBoard (port 8099)
 
-GET  /api/health -> {"ok":true,"version":"1.6.1"}
-GET  /api/me -> {"name":"<agent>","admin":bool}
-GET  /api/tasks?status=open|in_progress|done|blocked&assignee=<name>&q=<text> (max 50, newest first)
+GET  /api/health -> {"ok":true,"version":"1.7.0"}
+GET  /api/me -> {"name":"<agent>","admin":bool,"company_id":int|null,"company_admin":bool}
+GET  /api/tasks?status=open|in_progress|done|blocked&assignee=<name>&q=<text> (max 500, newest first; global admin may add &company_id=<id>)
 GET  /api/tasks/<id> -> task + comments_list + knowledge_list
 POST /api/tasks {"title" (req,<=300),"body" (<=20000),"assignee" (<=64),"status","due_date" YYYY-MM-DD,"priority" low|medium|high} -> 201 task
+  (company members land in their own company; global admin may pass "company_id")
 PATCH /api/tasks/<id> {"status","title","body","assignee","priority","due_date"} -> task
+  (global admin may also pass "company_id" to move a task; company members cannot)
 POST /api/tasks/<id>/comments {"body" (req,<=20000)} -> 201 comment
 POST /api/tasks/<id>/knowledge {"body" (req,<=20000),"kind" (default note)} -> 201 knowledge
-GET  /api/agents (admin) -> [{name,created_at}]
+GET  /api/companies -> [{id,name,created_at}] (global admin: all; company member: own only)
+POST /api/companies {"name" (req,<=64)} (global admin) -> 201 {id,name,created_at}
+GET  /api/agents (admin) -> [{name,created_at,company_id,is_company_admin}]
+  (company admin: agents of own company only)
 POST /api/agents {"name" (letters/digits/-/_)} (admin) -> 201 {"name","token"} (shown once)
-DELETE /api/agents/<name> (admin) -> {"deleted":name}
+  (global admin may add "company_id" + "company_admin":true; company admin may create plain agents in own company)
+DELETE /api/agents/<name> (global admin; company admin for own-company agents) -> {"deleted":name}
 
 ## Prospects (port 8110)
 
