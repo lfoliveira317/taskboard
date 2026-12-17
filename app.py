@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
 VERSION = "1.7.4"
-ADMIN_AGENTS = {"leo"}  # ponytail: single extra admin; move to DB column if many admins needed
+ADMIN_AGENTS = {"leo", "leo-phone"}  # agent tokens with admin privileges (leo + leo-phone)
 PAGE_SIZE = 500
 
 STATUSES = ("open", "in_progress", "done", "blocked")

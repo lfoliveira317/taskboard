@@ -1,7 +1,7 @@
 # TaskBoard + Prospects API reference (v1.7.4 / v1.2.5)
 
 Auth everywhere (except GET / and /api/health): header `Authorization: Bearer <token>`.
-TaskBoard tokens work on BOTH apps. Admin token = run.sh token; leo is admin.
+TaskBoard tokens work on BOTH apps. Admin token = run.sh token; leo and leo-phone are admin.
 Public: https://tasks.uphilltech.ca + https://prospects.uphilltech.ca
 Local: http://127.0.0.1:8099 (tasks) + http://127.0.0.1:8110 (prospects)
 Browser UA note: public Cloudflare blocks `Python-urllib/*` on POST — use `User-Agent: TaskBoard-agent/1.0`.
