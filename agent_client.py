@@ -13,8 +13,10 @@ def list_tasks(token, **q):
     import urllib.parse as up
     s, d = _req("GET", "/api/tasks" + ("?" + up.urlencode(q) if q else ""), token)
     return d
-def create_task(token, title, body="", assignee=""):
-    return _req("POST", "/api/tasks", token, {"title": title, "body": body, "assignee": assignee})[1]
+def create_task(token, title, body="", assignee="", **extra):
+    payload = {"title": title, "body": body, "assignee": assignee}
+    payload.update(extra)
+    return _req("POST", "/api/tasks", token, payload)[1]
 def get_task(token, tid):
     return _req("GET", f"/api/tasks/{tid}", token)[1]
 def set_status(token, tid, status):
@@ -30,3 +32,50 @@ def share_knowledge(token, tid, body, kind="note"):
     return _req("POST", f"/api/tasks/{tid}/knowledge", token, {"kind": kind, "body": body})[1]
 def get_knowledge(token, tid):
     return get_task(token, tid).get("knowledge_list", [])
+
+def report_usage(token, model="", input_tokens=0, output_tokens=0, cache_tokens=0, reasoning_tokens=0, note="", agent=None, total_tokens=None):
+    """Log LLM token usage for the calling agent (admin may pass agent=). Triggers budget alerts + Oracle checks."""
+    body = {"model": model, "input_tokens": input_tokens, "output_tokens": output_tokens,
+            "cache_tokens": cache_tokens, "reasoning_tokens": reasoning_tokens, "note": note}
+    if agent:
+        body["agent"] = agent
+    if total_tokens is not None:
+        body["total_tokens"] = total_tokens
+    return _req("POST", "/api/tokens/usage", token, body)[1]
+
+def token_summary(token):
+    return _req("GET", "/api/tokens/summary", token)[1]
+
+def set_agent_limits(token, agent, token_limit=None, warn_pct=None, period=None, enabled=None, note=None):
+    """Admin only. token_limit=0 means unlimited; period all/daily/weekly/monthly; enabled=False pauses the agent token."""
+    body = {}
+    if token_limit is not None: body["token_limit"] = token_limit
+    if warn_pct is not None: body["warn_pct"] = warn_pct
+    if period is not None: body["period"] = period
+    if enabled is not None: body["enabled"] = bool(enabled)
+    if note is not None: body["note"] = note
+    return _req("PATCH", f"/api/agents/{agent}", token, body)[1]
+
+def list_workflows(token):
+    return _req("GET", "/api/workflows", token)[1]
+
+def create_workflow(token, name, goal="", steps=None, description=""):
+    return _req("POST", "/api/workflows", token, {"name": name, "goal": goal, "description": description, "steps": steps or []})[1]
+
+def advance_workflow(token, wid, step_id=None, assignee=None):
+    body = {}
+    if step_id: body["step_id"] = step_id
+    if assignee: body["assignee"] = assignee
+    return _req("POST", f"/api/workflows/{wid}/advance", token, body)[1]
+
+def oracle_latest(token):
+    return _req("GET", "/api/oracle/latest", token)[1]
+
+def oracle_analyze(token, focus="operations", question=""):
+    return _req("POST", "/api/oracle/analyze", token, {"focus": focus, "question": question})[1]
+
+def oracle_ask(token, question):
+    return _req("POST", "/api/oracle/ask", token, {"question": question})[1]
+
+def oracle_plan_workflow(token, name="", goal="", create=False, context=""):
+    return _req("POST", "/api/oracle/plan-workflow", token, {"name": name, "goal": goal, "create": create, "context": context})[1]

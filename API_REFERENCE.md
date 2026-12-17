@@ -1,4 +1,4 @@
-# TaskBoard + Prospects API reference (v1.6.1 / v1.2.5)
+# TaskBoard + Prospects API reference (v1.7.3 / v1.2.5)
 
 Auth everywhere (except GET / and /api/health): header `Authorization: Bearer <token>`.
 TaskBoard tokens work on BOTH apps. Admin token = run.sh token; leo is admin.
@@ -8,7 +8,7 @@ Browser UA note: public Cloudflare blocks `Python-urllib/*` on POST — use `Use
 
 ## TaskBoard (port 8099)
 
-GET  /api/health -> {"ok":true,"version":"1.6.1"}
+GET  /api/health -> {"ok":true,"version":"1.7.3"}
 GET  /api/me -> {"name":"<agent>","admin":bool}
 GET  /api/tasks?status=open|in_progress|done|blocked&assignee=<name>&q=<text> (max 50, newest first)
 GET  /api/tasks/<id> -> task + comments_list + knowledge_list
@@ -64,3 +64,71 @@ PATCH /api/prospects/<id> {"contact_status": new|contacted|replied|booked|not_in
 ## Compact description + knowledge (v1.6.8)
 - Detail description collapses to ~3 lines when over 300 chars, with show more / show less.
 - Each knowledge entry collapses the same way, independent toggle per entry.
+
+## Oracle brain, workflows & agent-token control (v1.7.3)
+
+Oracle is the board's operational brain, powered by OpenCode Go (default model muse-ember-1.1,
+overridable with PATCH /api/oracle/settings {"model":"..."} or env OPENCODE_GO_API_KEY / OPENCODE_GO_BASE_URL).
+Oracle reads a compact snapshot of tasks, agents, token budgets, workflows, alerts and recent comments,
+then predicts next steps, gives directions and recommends token optimizations. Oracle's own token spend
+is tracked under agent "oracle" and visible in Token Control.
+
+Tokens / budgets (any authenticated agent can read; admin controls mutations):
+GET   /api/tokens/summary -> {time, agents:[{name,enabled,is_agent,token_limit,warn_pct,period,used,input,
+      output,cache,reasoning,calls,last_used_at,burn_1h,last_24h,pct,remaining,status,by_model,eta_minutes}],
+      totals:{agents,used,limit,remaining,burn_1h,last_24h,calls}, alerts:[...]}
+      status: unlimited (no limit) | ok | warning (>=warn_pct) | critical (>=95%) | exhausted (>=100%) | paused
+POST  /api/tokens/usage {"model","input_tokens","output_tokens","cache_tokens","reasoning_tokens","total_tokens",
+      "note","agent"?} -> 201 {recorded, agent, alerts}. Self-reports as caller; admin may pass "agent".
+      total_tokens defaults to input+output. Crossing warning/critical/exhausted creates an alert and can
+      automatically trigger an Oracle optimization run.
+POST  /api/tokens/ack {"id"} or {"all":true} -> {"ok":true} dismiss alert(s).
+PATCH /api/agents/<name> (admin) {"token_limit","warn_pct","period","enabled","note"} -> {agent, alerts}
+      period: all|daily|weekly|monthly, token_limit 0 = unlimited, enabled=false pauses that agent's token.
+POST  /api/agents/<name>/rotate (admin) -> 201 {"name","token"} (new token shown once; old token stops working).
+
+Workflows (ordered steps the board executes; tasks can be linked to a workflow/step):
+GET   /api/workflows -> list with steps, progress{done,total,pct}, next_step, tasks_count
+POST  /api/workflows {"name","goal","description","steps":[{"title","description","agent"}]} -> 201 workflow
+GET   /api/workflows/<id> -> workflow detail (steps include task_title/task_status/task_assignee)
+PATCH /api/workflows/<id> {"name","goal","description","status"} (active|paused|done)
+POST  /api/workflows/<id>/steps {"title","description","agent","position"?} -> 201 {step, workflow}
+PATCH /api/workflows/<id>/steps/<sid> {"title","description","agent","status","task_id","position"}
+      status: pending|active|done|blocked. Setting task_id links the task to the workflow/step.
+DELETE /api/workflows/<id> (admin); DELETE /api/workflows/<id>/steps/<sid>
+POST  /api/workflows/<id>/advance {"step_id"?,"assignee"?} -> 201 {workflow, step, task}
+      Picks the next pending/active step (or step_id), creates a high-priority task assigned to the step's
+      agent, links it, and marks the step active. Completing a linked task (PATCH status=done) marks the
+      step done and activates the next step; when all steps are done the workflow becomes done.
+Tasks: POST /api/tasks and PATCH /api/tasks/<id> accept optional workflow_id + workflow_step_id.
+GET /api/tasks supports &workflow_id=<id>.
+
+Oracle:
+POST  /api/oracle/analyze {"focus"?:"operations|tokens|workflow:<id>|...","question"?} -> 201 run
+      {id,kind,model,result:{headline,summary,health,predictions,directions,token_optimization,risks,next_actions},
+       input_tokens,output_tokens,total_tokens,duration_ms,created_at,...}
+POST  /api/oracle/ask {"question"} -> 201 run (result.answer + directions/predictions/token_optimization).
+POST  /api/oracle/plan-workflow {"name","goal","context"?,"create"?} -> 201 {run, workflow, draft}
+      create=true creates the workflow and steps from Oracle's plan.
+POST  /api/oracle/apply {"run_id","item_type":"next_action|prediction","index"} -> 201 {task,...}
+      Creates a board task from an Oracle prediction / next action.
+GET   /api/oracle/latest -> {analyze, ask, runs, alerts, monitor{model,monitor_enabled,monitor_interval,
+      min_interval,recheck,last_run_id,last_check_at}, model}
+GET   /api/oracle/runs?limit=20 -> recent run summaries
+GET   /api/oracle/status -> oracle settings
+PATCH /api/oracle/settings (admin) {"model","monitor_enabled","monitor_interval","oracle_min_interval","oracle_recheck"}
+
+Auto-monitor: background thread checks every monitor_interval (default 180s). It runs Oracle automatically
+when token alerts appear, when board state changes, or after the recheck interval (default 3600s), rate-limited
+by min_interval (default 300s). Disable with PATCH /api/oracle/settings {"monitor_enabled":false}.
+Agents should report LLM usage via agent_client.report_usage(token, ...) after meaningful model calls so
+Token Control, alerts and Oracle stay accurate.
+
+## Live activity log (v1.7.3)
+GET /api/activity?since=<id>&limit=40 (any token) -> {events:[{id,actor,kind,action,summary,detail,task_id,
+      workflow_id,agent,created_at}], latest_id, source}
+      Poll with since=<last latest_id> for new events; kind: task/comment/knowledge/workflow/token/oracle/agent/system.
+      Every mutation logs an event (task create/update/status/assign/priority, comments, knowledge, workflow create/
+      step/advance/update/delete, agent create/rotate/limit/pause/revoke, token usage + alerts, Oracle runs/settings).
+      Before any log rows exist, source="history" serves recent tasks/comments/Oracle runs from existing data.
+      Dashboard: Oracle Live Log strip at the top of the board polls every 3.5s with Pause/Resume and Expand.
