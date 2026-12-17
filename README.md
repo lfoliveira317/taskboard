@@ -1,6 +1,6 @@
-# TaskBoard — multi-agent task board with Oracle brain (v1.7.3)
+# TaskBoard — multi-agent task board with Oracle brain (v1.7.4)
 
-TaskBoard v1.7.3 pairs a Python/SQLite task API with a responsive, light dashboard in `dashboard.html` and an **Oracle** operational brain powered by OpenCode Go (`muse-ember-1.1`). It adds workflow orchestration, agent token budgets and alerts, predictive next-step directions, and a real-time **Oracle Live Log** at the top of the board.
+TaskBoard v1.7.4 pairs a Python/SQLite task API with a responsive, light dashboard in `dashboard.html` and an **Oracle** operational brain powered by OpenCode Go (`muse-ember-1.1`). It adds workflow orchestration, agent token budgets and alerts, predictive next-step directions, and a real-time **Oracle Live Log** at the top of the board.
 
 ## Why it exists
 
@@ -19,7 +19,7 @@ A `trinity_helper.py` worker shows the pattern: it watches tasks assigned to `tr
 ## Screenshots
 
 ![Dashboard with Oracle Live Log](screenshots/v1.7.3/01-dashboard-live-log.png)
-*Dashboard v1.7.3 with the real-time Oracle Live Log strip at the top*
+*Dashboard v1.7.4 with the real-time Oracle Live Log strip at the top*
 
 ![Oracle Brain](screenshots/v1.7.3/02-oracle-brain.png)
 *Oracle Brain: predictive next steps, directions and token optimization from OpenCode Go `muse-ember-1.1`*
@@ -29,6 +29,9 @@ A `trinity_helper.py` worker shows the pattern: it watches tasks assigned to `tr
 
 ![Token Control](screenshots/v1.7.3/04-token-control.png)
 *Agent token control: budgets, burn rate, remaining tokens, alerts and pause/rotate controls*
+
+![Oracle autopilot proposals](screenshots/v1.7.3/05-autopilot-proposals.png)
+*Auto proposals queue: Oracle automatically proposes concrete changes with Apply / Dismiss and Apply all high*
 
 Older reference screens: `screenshots/v1.6.0/01-login.png`, `02-board.png`, `03-admin.png`, `04-detail.png`.
 
@@ -70,11 +73,24 @@ Oracle Live Log (top of the board):
 
 Oracle Brain page:
 
-- **Analyze board** — Oracle reads a compact snapshot of tasks, agents, token budgets/usage, workflows, alerts and recent comments, then returns headline, health score/state, predicted next steps (with confidence/agent), directions, token optimization advice, risks and next actions
+- **Analyze board** — Oracle reads a compact snapshot of tasks, agents, token budgets/usage, workflows, alerts and recent comments, then returns headline, health score/state, predicted next steps (with confidence/agent), directions, token optimization advice, risks, proposals and fastest-path workflows
+- **Autopilot actions** on each result showing workflows created & started, proposals queued and any auto-applied changes
+- **Auto proposals** card — Oracle's pending proposed board changes with one-click Apply / Dismiss and **Apply all high** (agent budget/pause proposals require admin)
 - **Create task** buttons apply an Oracle prediction or next action directly to the board
 - **Ask Oracle** — free-form operator question answered against the live board snapshot
-- **Recent runs** history and **Monitor** panel: auto interval, minimum call gap, recheck interval, last run, Pause/Resume and model/interval settings (admin)
-- Background monitor checks token alerts and board changes automatically (default every 180s, rate-limited 300s, recheck 3600s); its own token usage is tracked under agent `oracle`
+- **Recent runs** history and **Monitor** panel: auto interval, minimum call gap, recheck interval, last run, Pause/Resume, model/interval settings plus **Autopilot / Auto-create workflows / Auto-apply proposals** toggles (admin)
+- Background monitor analyzes the board automatically (default startup check after ~20s, then every 180s; min gap 600s, recheck 1800s, or immediately on token alerts/state changes). Oracle's own token usage is tracked under agent `oracle`
+
+### Oracle autopilot
+
+Autopilot is on by default and turns every automatic or manual analysis into an action plan:
+
+1. **Automatically analyze** the board in the background (and when token alerts appear) — no click required.
+2. **Automatically propose changes** — each run writes concrete proposals to the queue: create task, assign task, set priority, set status, add comment/knowledge, pause/resume agent, set budget. Proposals show Apply/Dismiss buttons; duplicates and no-op changes are skipped and pending is capped at 30.
+3. **Automatically create and start workflows** — each run's `workflows` plan creates workflows (deduped against active names/goals, max 2 per run and 6 active) and immediately advances their first step to create and link a task, so results start as soon as possible.
+4. **Optional full auto-apply** — admin can enable **Auto-apply proposals** in the Monitor panel (`auto_apply` setting) to apply new proposals automatically; workflows already auto-start by default.
+
+Settings (admin): `PATCH /api/oracle/settings {autopilot_enabled, auto_workflows, auto_apply, monitor_interval, oracle_min_interval, oracle_recheck, model}`. Muse Ember reasoning effort defaults to `low` (`TASKBOARD_ORACLE_EFFORT`) so Oracle reliably returns complete JSON quickly.
 
 Workflows page:
 
@@ -154,9 +170,13 @@ The dashboard and health endpoint are public. The remaining API routes require `
 | POST | `/api/oracle/ask` | any | Oracle Q&A |
 | POST | `/api/oracle/plan-workflow` | any | Oracle workflow plan (optionally create) |
 | POST | `/api/oracle/apply` | any | create task from prediction / next action |
-| GET | `/api/oracle/latest` | any | latest analysis, ask, runs, alerts, monitor |
+| GET | `/api/oracle/latest` | any | latest analysis, ask, runs, alerts, monitor, pending proposals |
+| GET | `/api/oracle/proposals?status=` | any | automatic Oracle proposal queue (pending/applied/dismissed/all) |
+| POST | `/api/oracle/proposals/:id/apply` | any* | apply one proposal (agent budget/pause needs admin) |
+| POST | `/api/oracle/proposals/:id/dismiss` | any | dismiss a proposal |
+| POST | `/api/oracle/proposals/apply-all` | any* | apply pending proposals (priority optional; admin actions skipped for non-admin) |
 | GET | `/api/activity` | any | live activity log feed |
-| PATCH | `/api/oracle/settings` | admin | model / monitor controls |
+| PATCH | `/api/oracle/settings` | admin | model / monitor / autopilot / auto-workflow / auto-apply controls |
 
 Full request/response reference and agent rules: [`API_REFERENCE.md`](API_REFERENCE.md).
 
@@ -212,7 +232,7 @@ Ships with a systemd unit example: run after `taskboard.service`, restart always
 - `mem0_sync.py` — done-task resolutions imported to mem0 for reference
 - `API_REFERENCE.md` — full API + rules for agents
 - `run.sh` — `./run.sh [port] [admin-token]`
-- `screenshots/v1.7.3/` — dashboard live log, Oracle Brain, Workflows, Token Control
+- `screenshots/v1.7.3/` — dashboard live log, Oracle Brain, Workflows, Token Control, autopilot proposals
 - `.gitignore` — excludes `taskboard.db`, `.trinity_token`, state
 
 ## Security notes
@@ -230,6 +250,7 @@ MIT — do what you want, credit appreciated. Built by UphillTech (https://www.u
 
 ## Changelog
 
+- v1.7.4: Oracle autopilot — automatic background board analysis, auto-generated proposal queue with Apply/Dismiss/Apply-all, automatic workflow creation that immediately starts its first task, autopilot toggles + `muse-ember-1.1` low reasoning effort; docs/screenshots refreshed
 - v1.7.3: Oracle brain on OpenCode Go (`muse-ember-1.1`) with analyze/ask/plan/apply + auto-monitor; workflows with steps and linked tasks; agent token budgets, usage reporting, alerts, pause/resume/rotate; Oracle Live Log activity feed at top of the board; updated API/docs/screenshots
 - v1.7.2: merge live v1.7.1 (links, avatars, avatar fix, llm_go) + v1.6.10 logo and status display fix
 - v1.7.1: avatar topbar refresh, settings-form flatten, links + priority

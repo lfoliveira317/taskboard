@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
-VERSION = "1.7.3"
+VERSION = "1.7.4"
 ADMIN_AGENTS = {"leo"}  # ponytail: single extra admin; move to DB column if many admins needed
 PAGE_SIZE = 500
 
@@ -137,6 +137,23 @@ CREATE TABLE IF NOT EXISTS oracle_alerts (
   acknowledged INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS oracle_proposals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER,
+  dedupe_key TEXT UNIQUE,
+  action TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  why TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'medium',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_by TEXT NOT NULL DEFAULT 'oracle',
+  created_at INTEGER NOT NULL,
+  applied_at INTEGER,
+  applied_by TEXT NOT NULL DEFAULT '',
+  result_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_oracle_proposals_status ON oracle_proposals(status, id DESC);
 CREATE TABLE IF NOT EXISTS tb_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
@@ -273,6 +290,23 @@ CREATE TABLE IF NOT EXISTS oracle_alerts (
   acknowledged INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS oracle_proposals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER,
+  dedupe_key TEXT UNIQUE,
+  action TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  why TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'medium',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_by TEXT NOT NULL DEFAULT 'oracle',
+  created_at INTEGER NOT NULL,
+  applied_at INTEGER,
+  applied_by TEXT NOT NULL DEFAULT '',
+  result_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_oracle_proposals_status ON oracle_proposals(status, id DESC);
 CREATE TABLE IF NOT EXISTS tb_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
@@ -898,12 +932,15 @@ ORACLE_SCHEMA_TEXT = """Return ONLY strict JSON, no markdown fences, using this 
  "directions":[{"target":"agent or board","action":"imperative instruction","why":"reason","priority":"high|medium|low","kind":"execute|verify|unblock|token|rebalance"}],
  "token_optimization":[{"agent":"name","status":"warning|critical|exhausted|ok","advice":"concrete token-saving move","model_hint":"optional cheaper model","impact":"expected savings"}],
  "risks":["short risk"],
+ "proposals":[{"action":"create_task|assign_task|set_priority|set_status|pause_agent|resume_agent|set_budget|add_comment|add_knowledge","title":"short proposal label","why":"reason","priority":"high|medium|low","task_id":null,"agent":"agent name","assignee":"agent name","body":"text for create_task/add_comment/add_knowledge","task_priority":"high|medium|low","new_priority":"high|medium|low","new_status":"open|in_progress|done|blocked","token_limit":null,"period":"all|daily|weekly|monthly","warn_pct":null}],
+ "workflows":[{"name":"fast workflow name","goal":"outcome","why":"why now / speed","steps":[{"title":"first fastest step","description":"short detail","agent":"agent name or empty"}]}],
  "next_actions":[{"type":"create_task","title":"task title","body":"details","assignee":"agent","priority":"high|medium|low","task_id":null}]}
-Concise limits: summary <= 90 words; every why/advice/body/impact <= 35 words; at most 3 predictions, 5 directions, 5 token_optimization items, 3 next_actions. Keep the response under 900 words and make sure the JSON is complete. Never invent task or workflow IDs not present in the snapshot. When an agent is warning/critical/exhausted on tokens, put it first in token_optimization and direct concrete action (pause non-critical work, compact context, switch to a cheaper/faster model, split/rebalance tasks, wait for reset). The agent named oracle with is_agent=false is the Oracle system itself, never assign task work to it."""
+Rules: at most 3 predictions, 5 directions, 4 token_optimization, 6 proposals, 2 workflows (each 2-5 steps), 2 next_actions. Proposals are concrete changes the board can apply through the API; include only fields relevant to the action and reference only existing task/agent IDs from the snapshot (except create_task). Workflows are created and their first task auto-started automatically when autopilot is on, so only propose workflows that are genuinely needed, missing or stalled, and do not duplicate existing active workflows. Put the fastest path to the outcome in workflows: first step must be immediately executable by an available agent. When an agent is warning/critical/exhausted on tokens, put it first in token_optimization, propose pause_agent/set_budget if needed, and direct concrete action (pause non-critical work, compact context, switch to a cheaper/faster model, split/rebalance tasks, wait for reset). The agent named oracle with is_agent=false is the Oracle system itself, never assign task work to it. Summary <= 80 words; every why/advice/body/description/detail <= 35 words. Keep total response under 1100 words and make sure the JSON is complete."""
 
 ORACLE_ANALYZE_SYSTEM = ("You are Oracle, the operational brain of a multi-agent TaskBoard. You read the board snapshot "
                          "(tasks, agents, LLM token budgets/usage, workflows, alerts, recent comments). Predict the next "
-                         "steps, give direct operational directions, and optimize token spend. Be decisive, concrete and terse. "
+                         "steps, act as an autopilot that proposes the concrete changes needed to organize and optimize the board, "
+                         "and design the fastest workflow to reach the outcomes as soon as possible. Be decisive, concrete and terse. "
                          + ORACLE_SCHEMA_TEXT)
 
 ORACLE_ASK_SYSTEM = ("You are Oracle, the operational brain of a multi-agent TaskBoard. Answer the operator's question "
@@ -956,6 +993,8 @@ def _normalize_oracle_result(res, kind="analyze"):
         "directions": res.get("directions") if isinstance(res.get("directions"), list) else [],
         "token_optimization": res.get("token_optimization") if isinstance(res.get("token_optimization"), list) else [],
         "risks": res.get("risks") if isinstance(res.get("risks"), list) else [],
+        "proposals": res.get("proposals") if isinstance(res.get("proposals"), list) else [],
+        "workflows": res.get("workflows") if isinstance(res.get("workflows"), list) else [],
         "next_actions": res.get("next_actions") if isinstance(res.get("next_actions"), list) else [],
     }
     if "answer" in res:
@@ -991,8 +1030,12 @@ def oracle_settings():
         "model": _oracle_model(),
         "monitor_enabled": get_setting("monitor_enabled", "1") not in ("0", "false", "off"),
         "monitor_interval": _int(get_setting("monitor_interval", "180"), 180, 30, 3600),
-        "min_interval": _int(get_setting("oracle_min_interval", "300"), 300, 0, 3600),
-        "recheck": _int(get_setting("oracle_recheck", "3600"), 3600, 120, 86400),
+        "min_interval": _int(get_setting("oracle_min_interval", "600"), 600, 0, 3600),
+        "recheck": _int(get_setting("oracle_recheck", "1800"), 1800, 120, 86400),
+        "autopilot_enabled": get_setting("autopilot_enabled", "1") not in ("0", "false", "off"),
+        "auto_workflows": get_setting("auto_workflows", "1") not in ("0", "false", "off"),
+        "auto_apply": get_setting("auto_apply", "0") in ("1", "true", "on", "yes"),
+        "last_auto_run_at": _int(get_setting("last_auto_run_at", "0"), 0),
     }
 
 def run_oracle(kind, system, prompt, created_by, question="", max_tokens=1600):
@@ -1030,6 +1073,11 @@ def run_oracle(kind, system, prompt, created_by, question="", max_tokens=1600):
         rid = cur.lastrowid
     finally:
         con.close()
+    if kind in ("analyze", "monitor"):
+        try:
+            set_setting("last_auto_run_at", now())
+        except Exception:
+            pass
     try:
         record_usage("oracle", {
             "model": res.get("model") or md, "input_tokens": inp, "output_tokens": outp,
@@ -1041,6 +1089,523 @@ def run_oracle(kind, system, prompt, created_by, question="", max_tokens=1600):
               "Oracle %s #%s (%s): %s" % (kind, rid, res.get("model") or md, summary[:180]),
               (result.get("summary") or result.get("answer") or "")[:320], workflow_id=None, agent="oracle")
     return get_oracle_run(rid)
+
+
+PROPOSAL_ACTIONS = ("create_task", "assign_task", "set_priority", "set_status",
+                    "pause_agent", "resume_agent", "set_budget", "add_comment", "add_knowledge")
+
+def _proposal_row_dict(row):
+    d = dict(row)
+    try:
+        d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
+    except Exception:
+        d["payload"] = {}
+        d.pop("payload_json", None)
+    try:
+        d["result"] = json.loads(d.pop("result_json", "{}") or "{}")
+    except Exception:
+        d["result"] = {}
+        d.pop("result_json", None)
+    return d
+
+def list_proposals(status="pending", limit=50):
+    limit = _int(limit, 50, 1, 200)
+    con = db()
+    try:
+        if status and status != "all":
+            rows = con.execute(
+                "SELECT * FROM oracle_proposals WHERE status=? ORDER BY CASE priority WHEN 'high' THEN 0 "
+                "WHEN 'medium' THEN 1 ELSE 2 END, id DESC LIMIT ?", (status, limit)).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM oracle_proposals ORDER BY CASE priority WHEN 'high' THEN 0 "
+                "WHEN 'medium' THEN 1 ELSE 2 END, id DESC LIMIT ?", (limit,)).fetchall()
+        return [_proposal_row_dict(r) for r in rows]
+    finally:
+        con.close()
+
+def get_proposal(pid):
+    con = db()
+    try:
+        row = con.execute("SELECT * FROM oracle_proposals WHERE id=?", (_int(pid, 0),)).fetchone()
+        return _proposal_row_dict(row) if row else None
+    finally:
+        con.close()
+
+def _clean_proposal(p):
+    if not isinstance(p, dict):
+        return None
+    action = str(p.get("action") or p.get("type") or "").strip().lower()
+    if action not in PROPOSAL_ACTIONS:
+        return None
+    payload = {}
+    if action == "create_task":
+        title = str(p.get("title") or p.get("summary") or "").strip()[:300]
+        if not title:
+            return None
+        pr = str(p.get("task_priority") or p.get("priority") or "medium").strip().lower()
+        if pr not in ("low", "medium", "high"):
+            pr = "medium"
+        payload = {"title": title, "body": str(p.get("body") or p.get("details") or "")[:4000],
+                   "assignee": str(p.get("assignee") or p.get("agent") or "").strip()[:64],
+                   "task_priority": pr,
+                   "workflow_id": _int(p.get("workflow_id", 0), 0, 0, 10**9) or None}
+    elif action == "assign_task":
+        tid = _int(p.get("task_id", 0), 0)
+        assignee = str(p.get("assignee") or p.get("agent") or "").strip()[:64]
+        if not tid or not assignee:
+            return None
+        payload = {"task_id": tid, "assignee": assignee}
+    elif action == "set_priority":
+        tid = _int(p.get("task_id", 0), 0)
+        np = str(p.get("new_priority") or p.get("priority") or "").strip().lower()
+        if not tid or np not in ("low", "medium", "high"):
+            return None
+        payload = {"task_id": tid, "new_priority": np}
+    elif action == "set_status":
+        tid = _int(p.get("task_id", 0), 0)
+        ns = str(p.get("new_status") or p.get("status") or "").strip().lower()
+        if not tid or ns not in STATUSES:
+            return None
+        payload = {"task_id": tid, "new_status": ns}
+    elif action in ("pause_agent", "resume_agent"):
+        ag = str(p.get("agent") or p.get("assignee") or "").strip()[:64]
+        if not ag:
+            return None
+        payload = {"agent": ag}
+    elif action == "set_budget":
+        ag = str(p.get("agent") or "").strip()[:64]
+        if not ag:
+            return None
+        period = str(p.get("period") or "all").strip().lower()
+        if period not in ("all", "daily", "weekly", "monthly"):
+            period = "all"
+        payload = {"agent": ag, "token_limit": _int(p.get("token_limit", 0), 0, 0, 10**15),
+                   "period": period, "warn_pct": _int(p.get("warn_pct", 80), 80, 1, 100)}
+    elif action in ("add_comment", "add_knowledge"):
+        tid = _int(p.get("task_id", 0), 0)
+        body = str(p.get("body") or p.get("message") or p.get("text") or "").strip()[:4000]
+        if not tid or not body:
+            return None
+        payload = {"task_id": tid, "body": body,
+                   "kind": str(p.get("kind") or "note").strip()[:24] or "note"}
+    priority = str(p.get("priority") or "medium").strip().lower()
+    if priority not in ("low", "medium", "high"):
+        priority = "medium"
+    title = str(p.get("title") or action.replace("_", " ").title()).strip()[:200]
+    why = str(p.get("why") or p.get("reason") or "").strip()[:600]
+    return {"action": action, "title": title, "why": why, "priority": priority, "payload": payload}
+
+def _proposal_noop(c, con):
+    action = c["action"]
+    p = c["payload"]
+    if action == "create_task":
+        row = con.execute("SELECT 1 FROM tasks WHERE lower(title)=lower(?) AND status<>'done' LIMIT 1",
+                          (p["title"],)).fetchone()
+        return bool(row)
+    if action in ("assign_task", "set_priority", "set_status"):
+        row = con.execute("SELECT * FROM tasks WHERE id=?", (p["task_id"],)).fetchone()
+        if not row:
+            return True
+        if action == "assign_task":
+            return (row["assignee"] or "") == p["assignee"]
+        if action == "set_priority":
+            return row["priority"] == p["new_priority"]
+        return row["status"] == p["new_status"]
+    if action in ("pause_agent", "resume_agent"):
+        row = con.execute("SELECT 1 FROM agents WHERE name=?", (p["agent"],)).fetchone()
+        if not row:
+            return True
+        lim = con.execute("SELECT enabled FROM agent_limits WHERE agent=?", (p["agent"],)).fetchone()
+        enabled = True if lim is None else bool(_int(lim["enabled"], 1))
+        if action == "pause_agent":
+            return not enabled
+        return enabled
+    if action == "set_budget":
+        row = con.execute("SELECT 1 FROM agents WHERE name=?", (p["agent"],)).fetchone()
+        if not row:
+            return True
+        lim = con.execute("SELECT * FROM agent_limits WHERE agent=?", (p["agent"],)).fetchone()
+        if not lim:
+            return p["token_limit"] == 0 and p["period"] == "all" and p["warn_pct"] == 80
+        return (_int(lim["token_limit"]) == p["token_limit"] and lim["period"] == p["period"]
+                and _int(lim["warn_pct"]) == p["warn_pct"])
+    if action in ("add_comment", "add_knowledge"):
+        row = con.execute("SELECT 1 FROM tasks WHERE id=?", (p["task_id"],)).fetchone()
+        if not row:
+            return True
+        table = "comments" if action == "add_comment" else "knowledge"
+        dup = con.execute("SELECT 1 FROM %s WHERE task_id=? AND body=? LIMIT 1" % table,
+                          (p["task_id"], p["body"])).fetchone()
+        return bool(dup)
+    return False
+
+def create_proposals_from_run(run):
+    result = run.get("result") or {}
+    raw = result.get("proposals") if isinstance(result.get("proposals"), list) else []
+    if not raw:
+        raw = []
+        for na in (result.get("next_actions") or []):
+            if isinstance(na, dict) and (na.get("title") or na.get("label")):
+                raw.append({"action": "create_task", "title": na.get("title") or na.get("label"),
+                            "body": na.get("body") or na.get("why") or "",
+                            "assignee": na.get("assignee") or "",
+                            "task_priority": na.get("priority") or "medium",
+                            "priority": na.get("priority") or "medium",
+                            "why": "From Oracle next_actions"})
+    cleaned = []
+    seen = set()
+    bucket = now() // 43200
+    for rawp in raw:
+        c = _clean_proposal(rawp)
+        if not c:
+            continue
+        base = hashlib.sha1((c["action"] + "|" + json.dumps(c["payload"], sort_keys=True)).encode()).hexdigest()[:16]
+        if base in seen:
+            continue
+        seen.add(base)
+        c["dedupe_key"] = base + ":" + str(bucket)
+        cleaned.append(c)
+    if not cleaned:
+        return []
+    con = db()
+    created = []
+    logs = []
+    try:
+        pending_count = con.execute("SELECT COUNT(*) FROM oracle_proposals WHERE status='pending'").fetchone()[0]
+        slots = max(0, 30 - pending_count)
+        if slots == 0:
+            return []
+        for c in cleaned:
+            if len(created) >= slots:
+                break
+            if _proposal_noop(c, con):
+                continue
+            if con.execute("SELECT 1 FROM oracle_proposals WHERE dedupe_key=?", (c["dedupe_key"],)).fetchone():
+                continue
+            t = now()
+            cur = con.execute(
+                "INSERT INTO oracle_proposals(run_id,dedupe_key,action,title,why,priority,payload_json,status,created_by,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (run.get("id"), c["dedupe_key"], c["action"], c["title"], c["why"], c["priority"],
+                 json.dumps(c["payload"]), "pending", "oracle", t))
+            pid = cur.lastrowid
+            created.append({"id": pid, "run_id": run.get("id"), "action": c["action"], "title": c["title"],
+                            "why": c["why"], "priority": c["priority"], "payload": c["payload"],
+                            "status": "pending", "created_at": t, "created_by": "oracle"})
+            logs.append((c, pid))
+        con.commit()
+    finally:
+        con.close()
+    for c, pid in logs:
+        p = c["payload"]
+        log_event("oracle", "proposal", "created",
+                  "Oracle proposed %s: %s" % (c["action"], c["title"][:140]), c["why"][:220],
+                  task_id=p.get("task_id"), workflow_id=p.get("workflow_id"),
+                  agent=p.get("agent") or p.get("assignee") or "")
+    return created
+
+def auto_create_workflows_from_result(run):
+    if not oracle_settings().get("auto_workflows"):
+        return []
+    result = run.get("result") or {}
+    plans = result.get("workflows") if isinstance(result.get("workflows"), list) else []
+    if not plans:
+        return []
+    con = db()
+    try:
+        active_rows = con.execute("SELECT name, goal FROM workflows WHERE status IN ('active','paused')").fetchall()
+        active_count = len(active_rows)
+        existing_names = {re.sub(r"[^a-z0-9]+", " ", (r["name"] or "").lower()).strip() for r in active_rows}
+        existing_goals = {re.sub(r"[^a-z0-9]+", " ", (r["goal"] or "").lower()).strip() for r in active_rows}
+    finally:
+        con.close()
+    if active_count >= 6:
+        return []
+    created = []
+    for plan in plans:
+        if len(created) >= 2 or active_count + len(created) >= 6:
+            break
+        if not isinstance(plan, dict):
+            continue
+        name = str(plan.get("name") or plan.get("title") or "").strip()[:140]
+        goal = str(plan.get("goal") or plan.get("why") or "").strip()[:4000]
+        why = str(plan.get("why") or "").strip()[:1000]
+        if not name:
+            continue
+        norm = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+        goal_norm = re.sub(r"[^a-z0-9]+", " ", goal.lower()).strip()
+        if norm and (norm in existing_names or (goal_norm and goal_norm in existing_goals)):
+            continue
+        steps = []
+        for st in (plan.get("steps") or []):
+            if isinstance(st, str):
+                st = {"title": st}
+            if not isinstance(st, dict):
+                continue
+            title = str(st.get("title") or "").strip()[:200]
+            if not title:
+                continue
+            steps.append({"title": title,
+                          "description": str(st.get("description") or "")[:2000],
+                          "agent": str(st.get("agent") or st.get("assignee") or "").strip()[:64]})
+            if len(steps) >= 10:
+                break
+        if not steps:
+            continue
+        try:
+            wf = create_workflow(name, goal, ("Oracle autopilot: " + why)[:1000], steps, "oracle-autopilot")
+            if norm:
+                existing_names.add(norm)
+            if goal_norm:
+                existing_goals.add(goal_norm)
+            tid = None
+            step_title = steps[0]["title"]
+            agent = steps[0]["agent"]
+            try:
+                adv = advance_workflow(wf["id"], actor="oracle-autopilot")
+                tid = adv["task"]["id"]
+                step_title = adv["step"]["title"]
+                agent = adv["step"].get("agent") or agent
+            except Exception:
+                pass
+            item = {"id": wf["id"], "name": wf["name"], "goal": wf["goal"], "steps": len(steps),
+                    "task_id": tid, "first_step": step_title, "agent": agent}
+            created.append(item)
+            log_event("oracle", "workflow", "autopilot",
+                      "Oracle autopilot created & started workflow #%s: %s%s" % (
+                          wf["id"], wf["name"][:120], (" → Task #%s" % tid) if tid else ""),
+                      why[:240], workflow_id=wf["id"], task_id=tid, agent=agent)
+        except Exception as e:
+            log_event("oracle", "workflow", "autopilot",
+                      "Oracle autopilot workflow creation failed: %s" % name[:120], str(e)[:220])
+    return created
+
+def _upsert_agent_limit(con, agent, curd):
+    con.execute(
+        "INSERT INTO agent_limits(agent,token_limit,warn_pct,period,enabled,note,updated_at) "
+        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(agent) DO UPDATE SET token_limit=excluded.token_limit,"
+        "warn_pct=excluded.warn_pct,period=excluded.period,enabled=excluded.enabled,"
+        "note=excluded.note,updated_at=excluded.updated_at",
+        (agent, curd["token_limit"], curd["warn_pct"], curd["period"], curd["enabled"],
+         curd.get("note", ""), now()))
+
+def apply_proposal(pid, actor, is_admin=False):
+    con = db()
+    try:
+        row = con.execute("SELECT * FROM oracle_proposals WHERE id=?", (_int(pid, 0),)).fetchone()
+        if not row:
+            raise KeyError("no such proposal")
+        if row["status"] != "pending":
+            raise ValueError("proposal is %s" % row["status"])
+        prop = _proposal_row_dict(row)
+    finally:
+        con.close()
+    action = prop["action"]
+    p = prop["payload"]
+    result = {}
+    if action == "create_task":
+        result["task"] = create_task_record({"name": actor}, {
+            "title": p.get("title"), "body": p.get("body", ""), "assignee": p.get("assignee", ""),
+            "priority": p.get("task_priority", "medium"), "workflow_id": p.get("workflow_id") or None})
+    elif action in ("assign_task", "set_priority", "set_status"):
+        con = db()
+        try:
+            t = con.execute("SELECT * FROM tasks WHERE id=?", (p["task_id"],)).fetchone()
+            if not t:
+                raise KeyError("task not found")
+            tnow = now()
+            if action == "assign_task":
+                con.execute("UPDATE tasks SET assignee=?, updated_at=? WHERE id=?", (p["assignee"], tnow, t["id"]))
+                summary = "Task #%s assigned to %s (Oracle proposal)" % (t["id"], p["assignee"])
+                log_agent = p["assignee"]; log_action = "assign"
+            elif action == "set_priority":
+                con.execute("UPDATE tasks SET priority=?, updated_at=? WHERE id=?", (p["new_priority"], tnow, t["id"]))
+                summary = "Task #%s priority %s → %s (Oracle proposal)" % (t["id"], t["priority"], p["new_priority"])
+                log_agent = t["assignee"] or ""; log_action = "priority"
+            else:
+                con.execute("UPDATE tasks SET status=?, updated_at=? WHERE id=?", (p["new_status"], tnow, t["id"]))
+                summary = "Task #%s %s → %s (Oracle proposal)" % (t["id"], t["status"], p["new_status"])
+                log_agent = t["assignee"] or ""; log_action = "status"
+            if action == "set_status":
+                sync_workflow_for_task(t["id"], con)
+            con.commit()
+            result = {"task_id": t["id"]}
+        finally:
+            con.close()
+        log_event(actor, "task", log_action, summary, "Applied Oracle proposal #%s" % prop["id"],
+                  task_id=p["task_id"], agent=log_agent)
+    elif action in ("pause_agent", "resume_agent", "set_budget"):
+        if not is_admin:
+            raise PermissionError("admin only for agent token proposals")
+        ag = p["agent"]
+        con = db()
+        try:
+            if not con.execute("SELECT 1 FROM agents WHERE name=?", (ag,)).fetchone():
+                raise KeyError("agent not found")
+            lim = con.execute("SELECT * FROM agent_limits WHERE agent=?", (ag,)).fetchone()
+            curd = dict(lim) if lim else {"token_limit": 0, "warn_pct": 80, "period": "all",
+                                          "enabled": 1, "note": ""}
+            if action == "pause_agent":
+                curd["enabled"] = 0
+                summary = "Agent %s paused by Oracle proposal" % ag
+            elif action == "resume_agent":
+                curd["enabled"] = 1
+                summary = "Agent %s resumed by Oracle proposal" % ag
+            else:
+                curd["token_limit"] = _int(p.get("token_limit", curd.get("token_limit", 0)), 0, 0, 10**15)
+                if p.get("period") in ("all", "daily", "weekly", "monthly"):
+                    curd["period"] = p["period"]
+                curd["warn_pct"] = _int(p.get("warn_pct", curd.get("warn_pct", 80)), 80, 1, 100)
+                summary = "Agent %s budget → %s / %s (Oracle proposal)" % (
+                    ag, format(curd["token_limit"], ",") if curd["token_limit"] else "unlimited", curd["period"])
+            _upsert_agent_limit(con, ag, curd)
+            con.commit()
+            result = {"agent": ag}
+        finally:
+            con.close()
+        log_event(actor, "agent", "oracle", summary, "Applied Oracle proposal #%s" % prop["id"], agent=ag)
+    elif action in ("add_comment", "add_knowledge"):
+        con = db()
+        try:
+            t = con.execute("SELECT 1 FROM tasks WHERE id=?", (p["task_id"],)).fetchone()
+            if not t:
+                raise KeyError("task not found")
+            tnow = now()
+            if action == "add_comment":
+                cur = con.execute(
+                    "INSERT INTO comments(task_id, author, body, subtask, cstatus, created_at) VALUES(?,?,?,?,?,?)",
+                    (p["task_id"], actor, p["body"], "oracle-proposal", "", tnow))
+                con.execute("UPDATE tasks SET updated_at=? WHERE id=?", (tnow, p["task_id"]))
+                result = {"comment_id": cur.lastrowid}
+            else:
+                kind = str(p.get("kind") or "note")[:24]
+                if not all(c.isalnum() or c in "-_" for c in kind):
+                    kind = "note"
+                cur = con.execute(
+                    "INSERT INTO knowledge(task_id, author, kind, body, created_at) VALUES(?,?,?,?,?)",
+                    (p["task_id"], actor, kind, p["body"], tnow))
+                con.execute("UPDATE tasks SET updated_at=? WHERE id=?", (tnow, p["task_id"]))
+                result = {"knowledge_id": cur.lastrowid}
+            con.commit()
+        finally:
+            con.close()
+        word = "comment" if action == "add_comment" else "knowledge"
+        log_event(actor, "comment" if action == "add_comment" else "knowledge", "posted" if action == "add_comment" else "shared",
+                  "%s added %s to Task #%s (Oracle proposal)" % (actor, word, p["task_id"]),
+                  p["body"][:240], task_id=p["task_id"])
+    else:
+        raise ValueError("unsupported proposal action")
+    con = db()
+    try:
+        con.execute("UPDATE oracle_proposals SET status='applied', applied_at=?, applied_by=?, result_json=? WHERE id=?",
+                    (now(), actor, json.dumps(result), prop["id"]))
+        con.commit()
+    finally:
+        con.close()
+    log_event(actor, "proposal", "applied",
+              "Applied Oracle proposal #%s: %s" % (prop["id"], prop["title"][:140]), prop["why"][:200],
+              task_id=p.get("task_id"), workflow_id=p.get("workflow_id"), agent=p.get("agent") or p.get("assignee") or "")
+    return get_proposal(prop["id"])
+
+def dismiss_proposal(pid, actor):
+    con = db()
+    try:
+        row = con.execute("SELECT * FROM oracle_proposals WHERE id=?", (_int(pid, 0),)).fetchone()
+        if not row:
+            raise KeyError("no such proposal")
+        if row["status"] != "pending":
+            raise ValueError("proposal is %s" % row["status"])
+        con.execute("UPDATE oracle_proposals SET status='dismissed', applied_at=?, applied_by=? WHERE id=?",
+                    (now(), actor, row["id"]))
+        con.commit()
+        out = _proposal_row_dict(row)
+        out["status"] = "dismissed"
+    finally:
+        con.close()
+    log_event(actor, "proposal", "dismissed",
+              "Dismissed Oracle proposal #%s: %s" % (out["id"], (out["title"] or "")[:140]),
+              (out.get("why") or "")[:200])
+    return out
+
+def apply_all_proposals(actor, is_admin=False, priority=""):
+    con = db()
+    try:
+        if priority:
+            rows = con.execute("SELECT id FROM oracle_proposals WHERE status='pending' AND priority=? "
+                               "ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id",
+                               (priority,)).fetchall()
+        else:
+            rows = con.execute("SELECT id FROM oracle_proposals WHERE status='pending' "
+                               "ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id").fetchall()
+        ids = [r["id"] for r in rows]
+    finally:
+        con.close()
+    applied, skipped, errors = [], [], []
+    for pid in ids:
+        try:
+            prop = apply_proposal(pid, actor, is_admin=is_admin)
+            applied.append({"id": pid, "title": prop["title"], "action": prop["action"]})
+        except PermissionError as e:
+            skipped.append({"id": pid, "reason": str(e)})
+        except Exception as e:
+            errors.append({"id": pid, "error": str(e)})
+    return {"applied": applied, "skipped": skipped, "errors": errors,
+            "counts": {"applied": len(applied), "skipped": len(skipped), "errors": len(errors)}}
+
+def process_oracle_autopilot(run):
+    if not run or not isinstance(run, dict):
+        return run
+    settings = oracle_settings()
+    if not settings.get("autopilot_enabled"):
+        return run
+    result = run.get("result") or {}
+    created = []
+    try:
+        created = create_proposals_from_run(run)
+    except Exception as e:
+        print("[oracle-autopilot] proposals ERR %s" % e, flush=True)
+    wfs = []
+    try:
+        if settings.get("auto_workflows"):
+            wfs = auto_create_workflows_from_result(run)
+    except Exception as e:
+        print("[oracle-autopilot] workflows ERR %s" % e, flush=True)
+    applied = []
+    if settings.get("auto_apply") and created:
+        for c in created:
+            try:
+                prop = apply_proposal(c["id"], "oracle-autopilot", is_admin=True)
+                applied.append({"id": c["id"], "action": c["action"], "title": c["title"],
+                                "status": (prop or {}).get("status", "applied")})
+            except Exception as e:
+                print("[oracle-autopilot] auto-apply #%s ERR %s" % (c["id"], e), flush=True)
+    result["autopilot"] = {
+        "at": now(),
+        "proposals_created": [{"id": c["id"], "action": c["action"], "title": c["title"],
+                               "priority": c["priority"]} for c in created],
+        "auto_created_workflows": wfs,
+        "auto_applied": applied,
+    }
+    run["result"] = result
+    con = db()
+    try:
+        con.execute("UPDATE oracle_runs SET result_json=? WHERE id=?", (json.dumps(result), run["id"]))
+        con.commit()
+    finally:
+        con.close()
+    try:
+        log_event("oracle", "oracle", "autopilot",
+                  "Oracle autopilot: %s proposal%s queued, %s workflow%s started%s" % (
+                      len(created), "" if len(created) == 1 else "s",
+                      len(wfs), "" if len(wfs) == 1 else "s",
+                      (", %s changes auto-applied" % len(applied)) if applied else ""),
+                  (result.get("headline") or "")[:220],
+                  workflow_id=wfs[0]["id"] if wfs else None,
+                  task_id=wfs[0].get("task_id") if wfs else None)
+    except Exception:
+        pass
+    return run
 
 def _last_run(kind):
     con = db()
@@ -1087,19 +1652,42 @@ def oracle_monitor_once(force=False):
     if not settings["monitor_enabled"] and not force:
         return {"skipped": "monitor disabled"}
     with _monitor_lock:
+        last_auto = _int(get_setting("last_auto_run_at", "0"), 0)
         if not force:
+            first_run = last_auto == 0 and _monitor_state.get("last_run_id") is None
             first_alert = bool(ts["alerts"]) and _monitor_state.get("last_run_id") is None
-            if tnow - _monitor_state["ts"] < settings["min_interval"] and not first_alert:
+            if not first_run and tnow - last_auto < settings["min_interval"] and not first_alert:
                 return {"skipped": "rate limited"}
             changed = sig != _monitor_state["sig"]
-            due = (tnow - _monitor_state["ts"]) >= settings["recheck"]
-            if not ts["alerts"] and not changed and not due:
+            due = last_auto == 0 or (tnow - last_auto) >= settings["recheck"]
+            has_alert = bool(ts["alerts"])
+            if not (first_run or first_alert or has_alert or changed or due):
                 return {"skipped": "no change"}
-        reason = "forced" if force else ("alerts" if ts["alerts"] else ("changed" if sig != _monitor_state["sig"] else "scheduled"))
+        if force:
+            reason = "forced"
+        elif last_auto == 0 and _monitor_state.get("last_run_id") is None:
+            reason = "startup"
+        elif ts["alerts"]:
+            reason = "alerts"
+        elif sig != _monitor_state["sig"]:
+            reason = "changed"
+        else:
+            reason = "scheduled"
         snap = build_board_snapshot("monitor")
-        prompt = "Board snapshot:\n" + json.dumps(snap, separators=(",", ":"))
-        run = run_oracle("monitor", ORACLE_ANALYZE_SYSTEM, prompt, "oracle-monitor", max_tokens=5000)
+        prompt = ("Mode: Oracle autopilot automatic analysis. Analyze the whole board, propose concrete changes and "
+                  "create the fastest workflows needed to achieve results as soon as possible. Existing active workflows "
+                  "must not be duplicated.\nBoard snapshot:\n" +
+                  json.dumps(snap, separators=(",", ":")))
+        run = run_oracle("monitor", ORACLE_ANALYZE_SYSTEM, prompt, "oracle-autopilot", max_tokens=8000)
         _monitor_state.update({"sig": sig, "ts": tnow, "last_run_id": run["id"]})
+        try:
+            set_setting("last_auto_run_at", tnow)
+        except Exception:
+            pass
+        try:
+            run = process_oracle_autopilot(run)
+        except Exception as e:
+            print("[oracle-autopilot] process ERR %s" % e, flush=True)
         return {"run": run, "reason": reason}
 
 def _maybe_auto_oracle():
@@ -1113,13 +1701,17 @@ def _maybe_auto_oracle():
         print("[oracle-monitor] %s ERR %s" % (time.strftime("%F %T"), e), flush=True)
 
 def oracle_monitor_loop():
+    try:
+        time.sleep(20)
+    except Exception:
+        pass
     while True:
+        _maybe_auto_oracle()
         try:
             interval = oracle_settings()["monitor_interval"]
         except Exception:
             interval = 180
         time.sleep(max(30, interval))
-        _maybe_auto_oracle()
 
 DASHBOARD = (ROOT / "dashboard.html").read_text(encoding="utf-8")
 
@@ -1298,8 +1890,11 @@ class H(BaseHTTPRequestHandler):
                 monitor["last_check_at"] = _monitor_state.get("ts")
                 self._json({"analyze": _last_run("analyze"), "ask": asks, "runs": runs,
                             "alerts": ts["alerts"], "monitor": monitor,
+                            "proposals": list_proposals("pending", 30),
                             "model": monitor["model"]})
                 return
+            if u.path == "/api/oracle/proposals":
+                self._json(list_proposals(q.get("status", "pending"), q.get("limit", 50))); return
             if u.path == "/api/oracle/runs":
                 limit = _int(q.get("limit", 20), 20, 1, 100)
                 rows = con.execute("SELECT id, kind, question, model, summary, input_tokens, output_tokens, "
@@ -1455,14 +2050,48 @@ class H(BaseHTTPRequestHandler):
                 focus = str(data.get("focus") or "operations")[:32]
                 question = str(data.get("question") or "").strip()[:1500]
                 snap = build_board_snapshot(focus)
-                prompt = "Focus: %s\n" % focus + (("Operator note: %s\n" % question) if question else "") + \
-                         "Board snapshot:\n" + json.dumps(snap, separators=(",", ":"))
+                prompt = ("Mode: Oracle autopilot. Propose concrete changes and create the fastest workflows to "
+                          "reach results as soon as possible; do not duplicate existing active workflows.\n"
+                          "Focus: %s\n" % focus + (("Operator note: %s\n" % question) if question else "") +
+                          "Board snapshot:\n" + json.dumps(snap, separators=(",", ":")))
                 try:
                     run = run_oracle("analyze", ORACLE_ANALYZE_SYSTEM, prompt, a["name"],
-                                     question=question, max_tokens=5000)
+                                     question=question, max_tokens=8000)
+                    run = process_oracle_autopilot(run)
                 except Exception as e:
                     self._err(502, "oracle failed: " + str(e)); return
                 self._json(run, 201)
+                return
+            if u.path.startswith("/api/oracle/proposals/"):
+                parts = u.path.strip("/").split("/")
+                if len(parts) == 5 and parts[4] in ("apply", "dismiss"):
+                    try:
+                        pid = _int(parts[3], 0)
+                    except Exception:
+                        pid = 0
+                    if not pid:
+                        self._err(400, "invalid proposal id"); return
+                    try:
+                        if parts[4] == "apply":
+                            prop = apply_proposal(pid, a["name"], is_admin=bool(a.get("admin")))
+                        else:
+                            prop = dismiss_proposal(pid, a["name"])
+                    except PermissionError as e:
+                        self._err(403, str(e)); return
+                    except KeyError as e:
+                        self._err(404, str(e).strip("'\"")); return
+                    except ValueError as e:
+                        self._err(400, str(e)); return
+                    except Exception as e:
+                        self._err(500, str(e)); return
+                    self._json(prop)
+                    return
+            if u.path == "/api/oracle/proposals/apply-all":
+                priority = str(data.get("priority") or "").strip().lower()
+                if priority and priority not in ("low", "medium", "high"):
+                    self._err(400, "priority must be low/medium/high"); return
+                self._json(apply_all_proposals(a["name"], is_admin=bool(a.get("admin")),
+                                               priority=priority))
                 return
             if u.path == "/api/oracle/ask":
                 question = str(data.get("question") or "").strip()[:2000]
@@ -1739,9 +2368,16 @@ class H(BaseHTTPRequestHandler):
                     set_setting(key, _int(data[key], 0, lo, hi))
             if "monitor_enabled" in data:
                 set_setting("monitor_enabled", "1" if data["monitor_enabled"] else "0")
+            for bkey in ("autopilot_enabled", "auto_workflows", "auto_apply"):
+                if bkey in data:
+                    set_setting(bkey, "1" if data[bkey] else "0")
             oset = oracle_settings()
-            log_event(a["name"], "oracle", "settings", "Oracle settings updated: model %s · monitor %s every %ss" % (
-                oset["model"], "on" if oset["monitor_enabled"] else "off", oset["monitor_interval"]))
+            log_event(a["name"], "oracle", "settings",
+                      "Oracle settings updated: model %s · monitor %s every %ss · autopilot %s · auto-workflows %s · auto-apply %s" % (
+                          oset["model"], "on" if oset["monitor_enabled"] else "off", oset["monitor_interval"],
+                          "on" if oset["autopilot_enabled"] else "off",
+                          "on" if oset["auto_workflows"] else "off",
+                          "on" if oset["auto_apply"] else "off"))
             self._json(oset)
             return
         if u.path.startswith("/api/workflows/"):

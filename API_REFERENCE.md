@@ -1,4 +1,4 @@
-# TaskBoard + Prospects API reference (v1.7.3 / v1.2.5)
+# TaskBoard + Prospects API reference (v1.7.4 / v1.2.5)
 
 Auth everywhere (except GET / and /api/health): header `Authorization: Bearer <token>`.
 TaskBoard tokens work on BOTH apps. Admin token = run.sh token; leo is admin.
@@ -8,7 +8,7 @@ Browser UA note: public Cloudflare blocks `Python-urllib/*` on POST — use `Use
 
 ## TaskBoard (port 8099)
 
-GET  /api/health -> {"ok":true,"version":"1.7.3"}
+GET  /api/health -> {"ok":true,"version":"1.7.4"}
 GET  /api/me -> {"name":"<agent>","admin":bool}
 GET  /api/tasks?status=open|in_progress|done|blocked&assignee=<name>&q=<text> (max 50, newest first)
 GET  /api/tasks/<id> -> task + comments_list + knowledge_list
@@ -132,3 +132,38 @@ GET /api/activity?since=<id>&limit=40 (any token) -> {events:[{id,actor,kind,act
       step/advance/update/delete, agent create/rotate/limit/pause/revoke, token usage + alerts, Oracle runs/settings).
       Before any log rows exist, source="history" serves recent tasks/comments/Oracle runs from existing data.
       Dashboard: Oracle Live Log strip at the top of the board polls every 3.5s with Pause/Resume and Expand.
+
+## Oracle autopilot: automatic analysis, proposals & workflows (v1.7.4)
+
+Oracle autopilot (enabled by default) runs automatic board analyses in the background and turns each run into
+a concrete action plan instead of only displaying text:
+- Automatic analysis: background monitor wakes shortly after startup and then polls on monitor_interval (default
+  180s). It re-analyzes when token alerts exist, board state changes, on the recheck interval (default 1800s), or
+  on the first run; rate-limited by min_interval (default 600s). Manual Analyze also runs the autopilot pipeline.
+- Automatic proposals: each run's `proposals` list becomes pending rows in a review queue (max 30 pending).
+  Supported actions: create_task, assign_task, set_priority, set_status, pause_agent, resume_agent, set_budget,
+  add_comment, add_knowledge. Duplicate/no-op proposals are skipped (12h dedupe bucket + state checks).
+  Proposal queue is returned in GET /api/oracle/latest `proposals` and applied/dismissed via the endpoints below.
+- Automatic workflows: each run's `workflows` list creates workflows (created_by=oracle-autopilot) that are
+  immediately started — `advance` creates the first step task and links it so results start ASAP. Duplicate
+  names/goals and existing active workflows are skipped; max 2 created per run and max 6 active workflows.
+- Autopilot metadata is stored under result.autopilot on the run: proposals_created, auto_created_workflows,
+  auto_applied, at. Live log records proposal created/applied/dismissed and workflow autopilot events.
+
+Proposals API (any token; agent budget/pause actions require admin):
+GET   /api/oracle/proposals?status=pending|applied|dismissed|all&limit=50
+POST  /api/oracle/proposals/<id>/apply   -> applies one pending proposal, returns proposal with result
+      (403 for pause_agent/resume_agent/set_budget when caller is not admin)
+POST  /api/oracle/proposals/<id>/dismiss -> marks proposal dismissed
+POST  /api/oracle/proposals/apply-all {"priority":"high|medium|low" optional} -> applies pending proposals
+      (admin-only actions are skipped for non-admin callers and reported in skipped)
+
+Settings PATCH /api/oracle/settings (admin) also accepts booleans:
+  autopilot_enabled (default true), auto_workflows (default true), auto_apply (default false).
+  When auto_apply is true, newly created proposals are applied automatically by oracle-autopilot.
+  Defaults: monitor_interval=180, oracle_min_interval=600, oracle_recheck=1800. Set TASKBOARD_ORACLE_EFFORT
+  (default low) to control muse-ember reasoning effort so Oracle returns complete JSON inside max_tokens.
+
+Autopilot journal example: POST /api/oracle/analyze returns run.result.autopilot with
+  {"proposals_created":[{id,action,title,priority}], "auto_created_workflows":[{id,name,goal,steps,task_id,first_step,agent}],
+   "auto_applied":[...], "at": timestamp}.

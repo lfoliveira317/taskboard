@@ -46,7 +46,7 @@ def model():
     return (_env_val("TASKBOARD_ORACLE_MODEL") or DEFAULT_MODEL).strip()
 
 def chat_full(prompt, system="You are a concise TaskBoard helper. Be direct, no fluff.",
-              max_tokens=800, timeout=90, model=None, session=None):
+              max_tokens=800, timeout=90, model=None, session=None, effort=None):
     key = get_key()
     if not key:
         raise RuntimeError("OPENCODE_GO_API_KEY missing")
@@ -61,6 +61,10 @@ def chat_full(prompt, system="You are a concise TaskBoard helper. Be direct, no 
         "max_tokens": int(max_tokens),
         "temperature": 0.2,
     }
+    # Muse Ember is a heavy reasoning model; cap its thinking effort so it returns the JSON
+    # inside max_tokens instead of spending the whole budget on hidden reasoning tokens.
+    if "muse-ember" in m.lower():
+        body["reasoning_effort"] = (effort or _env_val("TASKBOARD_ORACLE_EFFORT") or "low").strip()
     headers = {
         "Authorization": "Bearer " + key,
         "Content-Type": "application/json",
