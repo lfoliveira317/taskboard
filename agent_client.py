@@ -79,3 +79,29 @@ def oracle_ask(token, question):
 
 def oracle_plan_workflow(token, name="", goal="", create=False, context=""):
     return _req("POST", "/api/oracle/plan-workflow", token, {"name": name, "goal": goal, "create": create, "context": context})[1]
+
+# --- MCP (stateless JSON-RPC over HTTP at POST /mcp, same Bearer auth) ---
+def mcp_call(token, method, params=None, mid=1):
+    body = {"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}}
+    return _req("POST", "/mcp", token, body)[1]
+
+def mcp_list_tools(token):
+    return mcp_call(token, "tools/list").get("result", {}).get("tools", [])
+
+def mcp_tool(token, name, arguments=None):
+    return mcp_call(token, "tools/call", {"name": name, "arguments": arguments or {}}).get("result", {})
+
+def mcp_list_tasks(token, **args):
+    return mcp_tool(token, "list_tasks", args).get("structuredContent")
+
+def mcp_create_task(token, title, **extra):
+    extra["title"] = title
+    return mcp_tool(token, "create_task", extra).get("structuredContent")
+
+def mcp_update_task(token, tid, **fields):
+    fields["id"] = tid
+    return mcp_tool(token, "update_task", fields).get("structuredContent")
+
+def mcp_add_comment(token, tid, body, **extra):
+    extra["task_id"] = tid; extra["body"] = body
+    return mcp_tool(token, "add_comment", extra).get("structuredContent")

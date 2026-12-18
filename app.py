@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
-VERSION = "1.7.4"
+VERSION = "1.7.5"
 ADMIN_AGENTS = {"leo", "leo-phone"}  # agent tokens with admin privileges (leo + leo-phone)
 PAGE_SIZE = 500
 
@@ -1025,6 +1025,246 @@ def _oracle_model():
     default_model = llm_go.model() if llm_go is not None else "muse-ember-1.1"
     return (get_setting("oracle_model", "") or default_model).strip()[:80]
 
+# ---------------------------------------------------------------------------
+# MCP endpoint (v1.7.5, task #582) — stateless JSON-RPC 2.0 over HTTP.
+# Wraps the existing REST handlers above; same Bearer auth, no sessions.
+# Tools: list_tasks, create_task, update_task, add_comment.
+# ---------------------------------------------------------------------------
+MCP_PROTOCOL_VERSION = "2025-03-26"
+MCP_TOOLS = [
+    {
+        "name": "list_tasks",
+        "description": "List TaskBoard tasks. Optional filters: status (open|in_progress|done|blocked), assignee, q (search title/body).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": list(STATUSES)},
+                "assignee": {"type": "string"},
+                "q": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "create_task",
+        "description": "Create a task. Title required (max 300 chars). Optional body, assignee, status, priority (low|medium|high), due_date (YYYY-MM-DD).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "body": {"type": "string"},
+                "assignee": {"type": "string"},
+                "status": {"type": "string", "enum": list(STATUSES)},
+                "priority": {"type": "string", "enum": ["low", "medium", "high"]},
+                "due_date": {"type": "string"},
+            },
+            "required": ["title"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "update_task",
+        "description": "Update a task by id. Any of: title, body, assignee, status (open|in_progress|done|blocked), priority, due_date.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer"},
+                "title": {"type": "string"},
+                "body": {"type": "string"},
+                "assignee": {"type": "string"},
+                "status": {"type": "string", "enum": list(STATUSES)},
+                "priority": {"type": "string", "enum": ["low", "medium", "high"]},
+                "due_date": {"type": "string"},
+            },
+            "required": ["id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "add_comment",
+        "description": "Add a comment to a task. Body required (max 20000 chars). Optional subtask label and cstatus (todo|doing|done).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "integer"},
+                "body": {"type": "string"},
+                "subtask": {"type": "string"},
+                "cstatus": {"type": "string", "enum": ["todo", "doing", "done"]},
+            },
+            "required": ["task_id", "body"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+def _mcp_task_summary(t):
+    return {k: t.get(k) for k in ("id", "title", "body", "status", "assignee", "created_by",
+                                  "priority", "due_date", "created_at", "updated_at")}
+
+def _mcp_list_tasks(args):
+    con = db()
+    try:
+        sql = ("SELECT t.id, t.title, t.body, t.status, t.assignee, t.created_by, t.due_date, "
+               "t.priority, t.created_at, t.updated_at FROM tasks t")
+        clauses, vals = [], []
+        status = str(args.get("status") or "").strip().lower()
+        if status:
+            if status not in STATUSES:
+                raise ValueError("status must be one of %s" % (STATUSES,))
+            clauses.append("t.status=?"); vals.append(status)
+        if args.get("assignee"):
+            clauses.append("t.assignee=?"); vals.append(str(args["assignee"]).strip()[:64])
+        if args.get("q"):
+            clauses.append("(t.title LIKE ? OR t.body LIKE ?)")
+            vals += ["%" + str(args["q"])[:200] + "%"] * 2
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += (" ORDER BY CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,"
+                " t.updated_at DESC LIMIT ?")
+        vals.append(PAGE_SIZE)
+        return [_mcp_task_summary(dict(r)) for r in con.execute(sql, vals).fetchall()]
+    finally:
+        con.close()
+
+def _mcp_create_task(agent, args):
+    return create_task_record(agent, args)
+
+def _mcp_update_task(agent, args):
+    tid = _int(args.get("id", 0), 0, 0, 10**12)
+    if not tid:
+        raise ValueError("id required")
+    allowed = {}
+    if "status" in args:
+        st = str(args["status"] or "").strip().lower()
+        if st not in STATUSES:
+            raise ValueError("status must be one of %s" % (STATUSES,))
+        allowed["status"] = st
+    for f in ("title", "body", "assignee"):
+        if f in args:
+            allowed[f] = str(args[f])[: (300 if f == "title" else 20000 if f == "body" else 64)]
+    if "priority" in args:
+        pr = str(args["priority"] or "medium").strip().lower()
+        if pr not in ("low", "medium", "high"):
+            raise ValueError("priority must be low, medium, or high")
+        allowed["priority"] = pr
+    if "due_date" in args:
+        dd = str(args["due_date"] or "").strip()
+        if dd:
+            try:
+                date.fromisoformat(dd)
+            except ValueError:
+                raise ValueError("due_date must use YYYY-MM-DD")
+        allowed["due_date"] = dd
+    if not allowed:
+        raise ValueError("nothing to update")
+    con = db()
+    try:
+        old = con.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+        if not old:
+            raise LookupError("no such task")
+        allowed["updated_at"] = now()
+        con.execute("UPDATE tasks SET " + ",".join("%s=?" % k for k in allowed) + " WHERE id=?",
+                    (*allowed.values(), tid))
+        sync_workflow_for_task(tid, con)
+        con.commit()
+        row = dict(con.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone())
+        log_event(agent["name"], "task", "updated",
+                  "Task #%s updated via MCP: %s" % (tid, (row.get("title") or "")[:150]),
+                  ", ".join(k for k in allowed if k != "updated_at"),
+                  task_id=tid, workflow_id=row.get("workflow_id"), agent=row.get("assignee") or "")
+        return _mcp_task_summary(row)
+    finally:
+        con.close()
+
+def _mcp_add_comment(agent, args):
+    tid = _int(args.get("task_id", 0), 0, 0, 10**12)
+    if not tid:
+        raise ValueError("task_id required")
+    body = str(args.get("body") or "").strip()
+    if not body or len(body) > 20000:
+        raise ValueError("body required, max 20000 chars")
+    subtask = str(args.get("subtask") or "").strip()[:120]
+    cstatus = str(args.get("cstatus") or "").strip().lower()[:16]
+    if cstatus not in ("", "todo", "doing", "done"):
+        raise ValueError("cstatus must be todo/doing/done")
+    con = db()
+    try:
+        if not con.execute("SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone():
+            raise LookupError("no such task")
+        cur = con.execute(
+            "INSERT INTO comments(task_id, author, body, subtask, cstatus, created_at) VALUES(?,?,?,?,?,?)",
+            (tid, agent["name"], body, subtask, cstatus, now()))
+        con.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now(), tid))
+        con.commit()
+        row = dict(con.execute("SELECT * FROM comments WHERE id=?", (cur.lastrowid,)).fetchone())
+        log_event(agent["name"], "comment", "posted",
+                  "%s commented on Task #%s via MCP%s" % (agent["name"], tid,
+                  (" [" + subtask + "]") if subtask else ""),
+                  body[:260], task_id=tid)
+        return row
+    finally:
+        con.close()
+
+def mcp_tools_call(agent, name, args):
+    args = args if isinstance(args, dict) else {}
+    if name == "list_tasks":
+        return _mcp_list_tasks(args)
+    if name == "create_task":
+        return create_task_record(agent, args)
+    if name == "update_task":
+        return _mcp_update_task(agent, args)
+    if name == "add_comment":
+        return _mcp_add_comment(agent, args)
+    raise ValueError("unknown tool: %s" % name)
+
+def handle_mcp(agent, payload):
+    """Stateless JSON-RPC 2.0. Returns (obj, is_notification)."""
+    if not isinstance(payload, dict):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"}}, False
+    mid = payload.get("id")
+    method = payload.get("method")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    if method is None:
+        return {"jsonrpc": "2.0", "id": mid,
+                "error": {"code": -32600, "message": "Invalid Request: missing method"}}, False
+    try:
+        if method == "initialize":
+            version = str(params.get("protocolVersion") or MCP_PROTOCOL_VERSION)
+            return {"jsonrpc": "2.0", "id": mid, "result": {
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "taskboard", "version": VERSION},
+                "instructions": "TaskBoard MCP: list_tasks, create_task, update_task, add_comment. Same Bearer auth as /api.",
+            }}, False
+        if method in ("notifications/initialized", "notifications/cancelled"):
+            return None, True
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": mid, "result": {}}, False
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": MCP_TOOLS}}, False
+        if method == "tools/call":
+            tool_name = str(params.get("name") or "")
+            tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            try:
+                result = mcp_tools_call(agent, tool_name, tool_args)
+                text = json.dumps(result, indent=2) if not isinstance(result, str) else result
+                return {"jsonrpc": "2.0", "id": mid, "result": {
+                    "content": [{"type": "text", "text": text}],
+                    "structuredContent": result if isinstance(result, (dict, list)) else {"result": result},
+                    "isError": False}}, False
+            except LookupError as e:
+                return {"jsonrpc": "2.0", "id": mid, "result": {
+                    "content": [{"type": "text", "text": str(e)}], "isError": True}}, False
+            except (ValueError, TypeError) as e:
+                return {"jsonrpc": "2.0", "id": mid, "result": {
+                    "content": [{"type": "text", "text": str(e)}], "isError": True}}, False
+        return {"jsonrpc": "2.0", "id": mid,
+                "error": {"code": -32601, "message": "Method not found: %s" % method}}, False
+    except Exception as e:
+        return {"jsonrpc": "2.0", "id": mid,
+                "error": {"code": -32603, "message": "Internal error: %s" % str(e)[:300]}}, False
+
 def oracle_settings():
     return {
         "model": _oracle_model(),
@@ -1772,6 +2012,12 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/health":
             self._json({"ok": True, "time": now(), "version": VERSION})
             return
+        if u.path == "/mcp":
+            a = self._auth()
+            if a is None:
+                return
+            self._err(405, "MCP endpoint is POST-only (stateless JSON-RPC); no SSE stream")
+            return
         a = self._auth()
         if a is None:
             return
@@ -1915,6 +2161,31 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == "/mcp":
+            data = self._body()
+            if data is None:
+                self._err(400, "invalid JSON"); return
+            a = self._auth()
+            if a is None:
+                return
+            # Batch (list) support: answer each item, skip notifications.
+            if isinstance(data, list):
+                out = []
+                for item in data:
+                    resp, is_notif = handle_mcp(a, item)
+                    if not is_notif and resp is not None:
+                        out.append(resp)
+                if out:
+                    self._json(out)
+                else:
+                    self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+                return
+            resp, is_notif = handle_mcp(a, data)
+            if is_notif:
+                self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+                return
+            self._json(resp)
+            return
         data = self._body()
         if data is None:
             self._err(400, "invalid JSON"); return

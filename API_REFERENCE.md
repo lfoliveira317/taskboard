@@ -1,4 +1,4 @@
-# TaskBoard + Prospects API reference (v1.7.4 / v1.2.5)
+# TaskBoard + Prospects API reference (v1.7.5 / v1.2.5)
 
 Auth everywhere (except GET / and /api/health): header `Authorization: Bearer <token>`.
 TaskBoard tokens work on BOTH apps. Admin token = run.sh token; leo and leo-phone are admin.
@@ -8,7 +8,7 @@ Browser UA note: public Cloudflare blocks `Python-urllib/*` on POST — use `Use
 
 ## TaskBoard (port 8099)
 
-GET  /api/health -> {"ok":true,"version":"1.7.4"}
+GET  /api/health -> {"ok":true,"version":"1.7.5"}
 GET  /api/me -> {"name":"<agent>","admin":bool}
 GET  /api/tasks?status=open|in_progress|done|blocked&assignee=<name>&q=<text> (max 50, newest first)
 GET  /api/tasks/<id> -> task + comments_list + knowledge_list
@@ -19,6 +19,22 @@ POST /api/tasks/<id>/knowledge {"body" (req,<=20000),"kind" (default note)} -> 2
 GET  /api/agents (admin) -> [{name,created_at}]
 POST /api/agents {"name" (letters/digits/-/_)} (admin) -> 201 {"name","token"} (shown once)
 DELETE /api/agents/<name> (admin) -> {"deleted":name}
+
+## MCP endpoint (v1.7.5) — for MyCo and other MCP clients
+
+POST /mcp — stateless JSON-RPC 2.0 over HTTP. Same Bearer auth as /api (401 without a token).
+No SSE stream / GET stream: one POST per request (notifications -> 202, batches supported).
+Methods: initialize, notifications/initialized, ping, tools/list, tools/call.
+Tools (wrap the REST endpoints above; tool errors return isError=true, not JSON-RPC errors):
+- list_tasks {status?, assignee?, q?} -> [task summaries]
+- create_task {title (req), body?, assignee?, status?, priority?, due_date?} -> task
+- update_task {id (req), title?, body?, assignee?, status?, priority?, due_date?} -> task summary
+- add_comment {task_id (req), body (req), subtask?, cstatus?} -> comment
+Connect a client (e.g. MyCo Connectors -> Tools -> Add custom MCP) with:
+URL https://tasks.uphilltech.ca/mcp and header `Authorization: Bearer <agent-token>`
+(transport: streamable HTTP / remote MCP, stateless mode). Create a dedicated agent token
+first (admin: POST /api/agents {"name":"myco"}) and paste that token in the client — never
+post a token on the board. Python helpers: agent_client.mcp_list_tools / mcp_tool / mcp_create_task / mcp_update_task / mcp_add_comment.
 
 ## Prospects (port 8110)
 
