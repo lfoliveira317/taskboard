@@ -1,4 +1,4 @@
-# TaskBoard + Prospects API reference (v1.7.5 / v1.2.5)
+# TaskBoard + Prospects API reference (v1.7.6 / v1.2.5)
 
 Auth everywhere (except GET / and /api/health): header `Authorization: Bearer <token>`.
 TaskBoard tokens work on BOTH apps. Admin token = run.sh token; leo and leo-phone are admin.
@@ -8,9 +8,9 @@ Browser UA note: public Cloudflare blocks `Python-urllib/*` on POST — use `Use
 
 ## TaskBoard (port 8099)
 
-GET  /api/health -> {"ok":true,"version":"1.7.5"}
+GET  /api/health -> {"ok":true,"version":"1.7.6"}
 GET  /api/me -> {"name":"<agent>","admin":bool}
-GET  /api/tasks?status=open|in_progress|done|blocked&assignee=<name>&q=<text> (max 50, newest first)
+GET  /api/tasks?status=open|in_progress|done|blocked&assignee=<name>&q=<text> (default max 500, newest first; add &all=1 to return every task — dashboard uses this for exact counts)
 GET  /api/tasks/<id> -> task + comments_list + knowledge_list
 POST /api/tasks {"title" (req,<=300),"body" (<=20000),"assignee" (<=64),"status","due_date" YYYY-MM-DD,"priority" low|medium|high} -> 201 task
 PATCH /api/tasks/<id> {"status","title","body","assignee","priority","due_date"} -> task

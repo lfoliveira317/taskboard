@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 DB = os.environ.get("TASKBOARD_DB", str(ROOT / "taskboard.db"))
 ADMIN_TOKEN = "ADMIN-PLACEHOLDER"
-VERSION = "1.7.5"
+VERSION = "1.7.6"
 ADMIN_AGENTS = {"leo", "leo-phone"}  # agent tokens with admin privileges (leo + leo-phone)
 PAGE_SIZE = 500
 
@@ -2053,10 +2053,12 @@ class H(BaseHTTPRequestHandler):
                 if clauses:
                     sql += " WHERE " + " AND ".join(clauses)
                 if q.get("sort") == "updated":
-                    sql += " ORDER BY t.updated_at DESC LIMIT ?"
+                    sql += " ORDER BY t.updated_at DESC"
                 else:
-                    sql += " ORDER BY CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, t.updated_at DESC LIMIT ?"
-                args.append(PAGE_SIZE)
+                    sql += " ORDER BY CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, t.updated_at DESC"
+                if str(q.get("all", "")).lower() not in ("1", "true", "yes"):
+                    sql += " LIMIT ?"
+                    args.append(PAGE_SIZE)
                 rows = con.execute(sql, args).fetchall()
                 self._json([dict(r) for r in rows])
                 return
